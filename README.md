@@ -34,6 +34,16 @@ cd ~/edgemon && ./scripts/build.sh
 
 The build takes several minutes the first time and ends with `Built.`
 
+## Working with Claude on Bazzite
+
+Open the `~/edgemon` folder in the Claude desktop app (the one in your Ubuntu distrobox) and start with:
+
+```
+Read CLAUDE.md and README.md, then help me test Phase 0.
+```
+
+The scripts notice they were started from another distrobox and run themselves on Bazzite. The first time, you may be asked to install a small helper called `host-spawn`; say yes.
+
 ## Test one build at a time
 
 Start the native strip and leave that terminal open (it shows messages):

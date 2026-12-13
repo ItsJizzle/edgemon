@@ -3,9 +3,15 @@
 set -euo pipefail
 
 BOX=edgemon
+root="$(cd "$(dirname "$0")/.." && pwd)"
+
+# Started from another distrobox (such as the one Claude runs in)? Hop out to Bazzite.
+if [ -f /run/.containerenv ] && ! grep -qx 'name="edgemon"' /run/.containerenv; then
+  exec distrobox-host-exec "$root/scripts/setup.sh" "$@"
+fi
 
 if [ -f /run/.containerenv ]; then
-  echo "Run this from a normal Bazzite terminal, not from inside a distrobox." >&2
+  echo "Run this from a normal Bazzite terminal, not from inside the edgemon distrobox." >&2
   exit 1
 fi
 

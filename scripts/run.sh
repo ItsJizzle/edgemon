@@ -4,6 +4,11 @@ set -euo pipefail
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
 
+# Started from another distrobox (such as the one Claude runs in)? Hop out to Bazzite.
+if [ -f /run/.containerenv ] && ! grep -qx 'name="edgemon"' /run/.containerenv; then
+  exec distrobox-host-exec "$root/scripts/run.sh" "$@"
+fi
+
 case "${1:-}" in
   native) app_id=app.edgemon.Native ;;
   tauri) app_id=app.edgemon.Tauri ;;
