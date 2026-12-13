@@ -21,22 +21,22 @@ distrobox enter edgemon -- gh auth login
 ```
 
 ```bash
-cd ~ && distrobox enter edgemon -- gh repo clone ItsJizzle/edgemon
+mkdir -p ~/projects && cd ~/projects && distrobox enter edgemon -- gh repo clone ItsJizzle/edgemon
 ```
 
 ```bash
-cd ~/edgemon && ./scripts/setup.sh
+cd ~/projects/edgemon && ./scripts/setup.sh
 ```
 
 ```bash
-cd ~/edgemon && ./scripts/build.sh
+cd ~/projects/edgemon && ./scripts/build.sh
 ```
 
 The build takes several minutes the first time and ends with `Built.`
 
 ## Working with Claude on Bazzite
 
-Open the `~/edgemon` folder in the Claude desktop app (the one in your Ubuntu distrobox) and start with:
+Open the `~/projects/edgemon` folder in the Claude desktop app (the one in your Ubuntu distrobox) and start with:
 
 ```
 Read CLAUDE.md and README.md, then help me test Phase 0.
@@ -49,7 +49,7 @@ The scripts notice they were started from another distrobox and run themselves o
 Start the native strip and leave that terminal open (it shows messages):
 
 ```bash
-cd ~/edgemon && ./scripts/run.sh native
+cd ~/projects/edgemon && ./scripts/run.sh native
 ```
 
 | Try | You should see |
@@ -66,7 +66,7 @@ cd ~/edgemon && ./scripts/run.sh native
 | **Quit**, then start again | It remembers edge and size |
 
 ```bash
-cd ~/edgemon && ./scripts/run.sh native --toggle
+cd ~/projects/edgemon && ./scripts/run.sh native --toggle
 ```
 
 If the hotkey does not work, paste me the terminal messages. You can also bind that command yourself in System Settings > Keyboard > Shortcuts.
@@ -76,7 +76,7 @@ If the hotkey does not work, paste me the terminal messages. You can also bind t
 With the strip showing, in a second terminal (takes 60 seconds):
 
 ```bash
-cd ~/edgemon && python3 scripts/measure.py native
+cd ~/projects/edgemon && python3 scripts/measure.py native
 ```
 
 Then hide the strip and measure again. Quit, and repeat everything with `tauri` in place of `native`.
@@ -88,5 +88,5 @@ Drag to resize, tray icon, start at login, and the fallback for desktops without
 ## Getting a newer version
 
 ```bash
-cd ~/edgemon && distrobox enter edgemon -- git pull && ./scripts/build.sh
+cd ~/projects/edgemon && distrobox enter edgemon -- git pull && ./scripts/build.sh
 ```
