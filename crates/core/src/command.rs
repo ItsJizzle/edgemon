@@ -1,0 +1,87 @@
+use crate::config::Edge;
+
+/// Everything that can change the strip, whether it comes from a button, the
+/// command line or the hotkey.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Command {
+    Toggle,
+    Show,
+    Hide,
+    Dock(Edge),
+    NextEdge,
+    TogglePin,
+    ToggleReserve,
+    NextSize,
+    NextScreen,
+    Quit,
+}
+
+impl Command {
+    /// `name` is the word without dashes; `value` is only used by `dock`.
+    pub fn parse(name: &str, value: Option<&str>) -> Option<Self> {
+        Some(match name {
+            "toggle" => Self::Toggle,
+            "show" => Self::Show,
+            "hide" => Self::Hide,
+            "dock" => Self::Dock(Edge::parse(value?)?),
+            "edge" => Self::NextEdge,
+            "pin" => Self::TogglePin,
+            "reserve" => Self::ToggleReserve,
+            "size" => Self::NextSize,
+            "screen" => Self::NextScreen,
+            "quit" => Self::Quit,
+            _ => return None,
+        })
+    }
+
+    pub fn to_wire(self) -> String {
+        match self {
+            Self::Toggle => "toggle".into(),
+            Self::Show => "show".into(),
+            Self::Hide => "hide".into(),
+            Self::Dock(edge) => format!("dock {}", edge.name()),
+            Self::NextEdge => "edge".into(),
+            Self::TogglePin => "pin".into(),
+            Self::ToggleReserve => "reserve".into(),
+            Self::NextSize => "size".into(),
+            Self::NextScreen => "screen".into(),
+            Self::Quit => "quit".into(),
+        }
+    }
+
+    pub fn from_wire(line: &str) -> Option<Self> {
+        let mut words = line.split_whitespace();
+        Self::parse(words.next()?, words.next())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_command_survives_the_socket() {
+        let all = [
+            Command::Toggle,
+            Command::Show,
+            Command::Hide,
+            Command::Dock(Edge::Top),
+            Command::NextEdge,
+            Command::TogglePin,
+            Command::ToggleReserve,
+            Command::NextSize,
+            Command::NextScreen,
+            Command::Quit,
+        ];
+        for command in all {
+            assert_eq!(Command::from_wire(&command.to_wire()), Some(command));
+        }
+    }
+
+    #[test]
+    fn nonsense_is_rejected() {
+        assert_eq!(Command::from_wire(""), None);
+        assert_eq!(Command::from_wire("dock sideways"), None);
+        assert_eq!(Command::from_wire("dock"), None);
+    }
+}

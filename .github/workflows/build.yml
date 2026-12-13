@@ -1,0 +1,40 @@
+name: build
+
+on:
+  push:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  fedora:
+    runs-on: ubuntu-latest
+    container: registry.fedoraproject.org/fedora:45
+    steps:
+      - name: Install tools
+        run: >
+          dnf install -y git tar gzip python3 gcc rust cargo pkgconf-pkg-config nodejs npm
+          gtk3-devel webkit2gtk4.1-devel gtk-layer-shell-devel
+          wayland-devel libxkbcommon-devel openssl-devel librsvg2-devel
+      - uses: actions/checkout@v7
+      - name: Test the measuring script
+        run: python3 scripts/test_measure.py
+      - name: Test the shared core
+        run: cargo test -p edgemon-core
+      - name: Build native
+        if: success() || failure()
+        run: cargo build --release -p edgemon-native
+      - name: Build Tauri
+        if: success() || failure()
+        working-directory: app-tauri
+        run: npm install && npm run tauri build -- --no-bundle
+      - uses: actions/upload-artifact@v7
+        if: success() || failure()
+        with:
+          name: edgemon-fedora45
+          path: |
+            target/release/edgemon-native
+            target/release/edgemon-tauri
+            Cargo.lock
+            app-tauri/package-lock.json

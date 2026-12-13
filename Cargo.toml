@@ -1,0 +1,9 @@
+[workspace]
+resolver = "2"
+members = ["crates/core", "crates/native", "app-tauri/src-tauri"]
+
+# Same settings for both builds, so the memory/CPU comparison is fair.
+[profile.release]
+codegen-units = 1
+lto = true
+strip = true

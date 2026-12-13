@@ -1,0 +1,151 @@
+//! Decides what a command does, so both builds behave the same way.
+
+use std::path::PathBuf;
+
+use crate::command::Command;
+use crate::config::{Config, THICKNESS};
+
+/// What the build has to do with its window after a command.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Effect {
+    Nothing,
+    Show,
+    Hide,
+    /// Close the window and open it again with the new settings.
+    Rebuild,
+    Quit,
+}
+
+#[derive(Debug, Clone)]
+pub struct Controller {
+    pub config: Config,
+    pub visible: bool,
+    path: Option<PathBuf>,
+}
+
+impl Controller {
+    pub fn new(config: Config, path: Option<PathBuf>) -> Self {
+        Self { config, visible: true, path }
+    }
+
+    pub fn load(variant: &str) -> Self {
+        let path = Config::path(variant);
+        let config = path.as_deref().map(Config::load).unwrap_or_default();
+        Self::new(config, path)
+    }
+
+    /// `screens` lists the monitor names the desktop reports.
+    pub fn apply(&mut self, command: Command, screens: &[String]) -> Effect {
+        match command {
+            Command::Toggle => return self.set_visible(!self.visible),
+            Command::Show => return self.set_visible(true),
+            Command::Hide => return self.set_visible(false),
+            Command::Quit => return Effect::Quit,
+            _ => {}
+        }
+
+        let before = self.config.clone();
+        match command {
+            Command::Dock(edge) => {
+                self.config.edge = edge;
+                self.config.pinned = true;
+            }
+            Command::NextEdge => self.config.edge = self.config.edge.next(),
+            Command::TogglePin => self.config.pinned = !self.config.pinned,
+            Command::ToggleReserve => self.config.reserve = !self.config.reserve,
+            Command::NextSize => {
+                self.config.thickness = THICKNESS
+                    .into_iter()
+                    .find(|size| *size > self.config.thickness)
+                    .unwrap_or(THICKNESS[0]);
+            }
+            Command::NextScreen if screens.len() > 1 => {
+                let current = self.config.monitor.as_ref();
+                let next = current
+                    .and_then(|name| screens.iter().position(|s| s == name))
+                    .map_or(0, |index| (index + 1) % screens.len());
+                self.config.monitor = Some(screens[next].clone());
+            }
+            _ => {}
+        }
+        if self.config == before {
+            return Effect::Nothing;
+        }
+        self.save();
+
+        if self.visible {
+            Effect::Rebuild
+        } else {
+            self.set_visible(true)
+        }
+    }
+
+    fn set_visible(&mut self, visible: bool) -> Effect {
+        if self.visible == visible {
+            return Effect::Nothing;
+        }
+        self.visible = visible;
+        if visible {
+            Effect::Show
+        } else {
+            Effect::Hide
+        }
+    }
+
+    fn save(&self) {
+        if let Some(path) = &self.path {
+            if let Err(error) = self.config.save(path) {
+                eprintln!("edgemon: settings not saved: {error}");
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::Edge;
+
+    fn controller() -> Controller {
+        Controller::new(Config::default(), None)
+    }
+
+    #[test]
+    fn toggle_hides_then_shows() {
+        let mut c = controller();
+        assert_eq!(c.apply(Command::Toggle, &[]), Effect::Hide);
+        assert_eq!(c.apply(Command::Toggle, &[]), Effect::Show);
+    }
+
+    #[test]
+    fn changes_rebuild_and_bring_a_hidden_strip_back() {
+        let mut c = controller();
+        assert_eq!(c.apply(Command::Dock(Edge::Top), &[]), Effect::Rebuild);
+        assert_eq!(c.apply(Command::Dock(Edge::Top), &[]), Effect::Nothing);
+        c.apply(Command::Hide, &[]);
+        assert_eq!(c.apply(Command::NextSize, &[]), Effect::Show);
+    }
+
+    #[test]
+    fn size_cycles_through_the_presets() {
+        let mut c = controller();
+        let sizes: Vec<u32> = (0..3)
+            .map(|_| {
+                c.apply(Command::NextSize, &[]);
+                c.config.thickness
+            })
+            .collect();
+        assert_eq!(sizes, [140, 72, 96]);
+    }
+
+    #[test]
+    fn screen_needs_two_monitors() {
+        let mut c = controller();
+        assert_eq!(c.apply(Command::NextScreen, &["DP-1".into()]), Effect::Nothing);
+        let two = ["DP-1".to_string(), "HDMI-A-1".to_string()];
+        c.apply(Command::NextScreen, &two);
+        assert_eq!(c.config.monitor.as_deref(), Some("DP-1"));
+        c.apply(Command::NextScreen, &two);
+        assert_eq!(c.config.monitor.as_deref(), Some("HDMI-A-1"));
+    }
+}

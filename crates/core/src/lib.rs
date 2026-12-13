@@ -1,0 +1,90 @@
+//! Everything the two builds share: settings, commands, the hotkey and the sensors.
+//! Neither build's drawing code lives here, so whichever one is kept, this stays.
+
+pub mod command;
+pub mod config;
+pub mod controller;
+pub mod cpu;
+#[cfg(target_os = "linux")]
+pub mod hotkey;
+pub mod ipc;
+
+pub use command::Command;
+pub use config::{Config, Edge};
+pub use controller::{Controller, Effect};
+
+/// What a build needs to know to run.
+pub struct Launch {
+    pub controller: Controller,
+    pub mock: bool,
+}
+
+const HELP: &str = "\
+Options (with EdgeMon already running, these control it):
+  --toggle        hide or show the strip
+  --show, --hide
+  --dock SIDE     left, right, top or bottom
+  --edge          move to the next side
+  --pin           switch between docked and floating
+  --reserve       reserve screen space on/off (docked only)
+  --size          next thickness
+  --screen        next monitor
+  --quit
+  --mock          fake readings (only when starting)";
+
+/// Read the command line. If EdgeMon is already running, pass the command to it
+/// and return `None` (the caller should just exit).
+pub fn start(variant: &str) -> Option<Launch> {
+    let mut args = std::env::args().skip(1);
+    let mut mock = false;
+    let mut command = None;
+    while let Some(arg) = args.next() {
+        match arg.as_str() {
+            "--mock" => mock = true,
+            "--help" | "-h" => {
+                println!("{HELP}");
+                return None;
+            }
+            other => {
+                let name = other.trim_start_matches("--");
+                let value = if name == "dock" { args.next() } else { None };
+                command = Command::parse(name, value.as_deref());
+                if command.is_none() {
+                    eprintln!("Unknown option: {other}\n\n{HELP}");
+                    return None;
+                }
+            }
+        }
+    }
+
+    // A bare second launch just shows the running strip.
+    if ipc::send(variant, command.unwrap_or(Command::Show)) {
+        return None;
+    }
+    if command == Some(Command::Quit) {
+        println!("EdgeMon ({variant}) is not running.");
+        return None;
+    }
+
+    let mut controller = Controller::load(variant);
+    if let Some(command) = command {
+        if !matches!(command, Command::Toggle | Command::Hide) {
+            controller.apply(command, &[]);
+        }
+    }
+    Some(Launch { controller, mock })
+}
+
+/// Start listening for `--toggle` and friends, and for the global hotkey.
+pub fn serve<F>(variant: &'static str, app_id: &'static str, trigger: &'static str, send: F)
+where
+    F: Fn(Command) + Clone + Send + 'static,
+{
+    if let Err(error) = ipc::serve(variant, send.clone()) {
+        eprintln!("edgemon: commands like --toggle will not work: {error}");
+    }
+    #[cfg(target_os = "linux")]
+    hotkey::spawn(app_id, trigger, move || send(Command::Toggle));
+    #[cfg(not(target_os = "linux"))]
+    let _ = (app_id, trigger, send);
+}

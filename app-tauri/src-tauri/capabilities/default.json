@@ -1,0 +1,6 @@
+{
+  "identifier": "default",
+  "description": "The strip window may call the app and listen for readings",
+  "windows": ["strip-*"],
+  "permissions": ["core:default"]
+}
