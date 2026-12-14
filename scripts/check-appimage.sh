@@ -4,6 +4,15 @@
 set -euo pipefail
 
 app="$(realpath "$1")"
+
+# sway refuses to run as root, which is what GitHub's container is.
+if [ "$(id -u)" = 0 ]; then
+  id tester >/dev/null 2>&1 || useradd --create-home tester
+  copy="$(mktemp -d)"
+  cp "$app" "$copy/"
+  chmod -R a+rX "$copy"
+  exec runuser -u tester -- "$0" "$copy/$(basename "$app")"
+fi
 work="$(mktemp -d)"
 export HOME="$work/home" XDG_RUNTIME_DIR="$work/run" APPIMAGE_EXTRACT_AND_RUN=1
 mkdir -p "$HOME" "$XDG_RUNTIME_DIR"
