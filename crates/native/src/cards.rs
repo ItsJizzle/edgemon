@@ -126,6 +126,10 @@ pub const PAD: f32 = 3.0;
 const COLUMN: f32 = 112.0;
 /// Gap between cards.
 pub const GAP: f32 = 4.0;
+/// With length to spare, gaps along the strip open by this much and each card
+/// gets this much more room inside (both at full text size).
+const AIR: f32 = 8.0;
+const BREATH: f32 = 10.0;
 /// Width of one letter as a share of the text size; fixed-width fonts are widest.
 pub const LETTER: f32 = 0.62;
 
@@ -462,6 +466,21 @@ impl Panel {
         };
         content + 2.0 * PAD
     }
+
+    /// How much longer the card likes to be when the strip has length to spare.
+    /// A graph grows to match a dial, so switching one for the other does not
+    /// make the card smaller.
+    fn breath(&self, cross: f32, vertical: bool) -> f32 {
+        match (&self.body, vertical) {
+            (Body::Graph { lines, .. }, true) => {
+                let room = (cross - 2.0 * PAD).max(1.0);
+                let dial = dial_side(room, 1.0, lines.len());
+                let plot = (room * 0.5).clamp(PLOT_MIN, PLOT_MAX);
+                (dial + BREATH - HEAD - plot).max(BREATH)
+            }
+            _ => BREATH,
+        }
+    }
 }
 
 /// A card and the size it is given.
@@ -476,6 +495,8 @@ pub struct Grid {
     pub lanes: Vec<Vec<Cell>>,
     /// Text scale.
     pub scale: f32,
+    /// Space between one lane and the next, along the strip.
+    pub gap: f32,
 }
 
 impl Grid {
@@ -487,7 +508,7 @@ impl Grid {
             .map(|lane| lane.iter().map(|c| if vertical { c.height } else { c.width }))
             .map(|lengths| lengths.fold(0.0, f32::max))
             .sum();
-        lanes + GAP * self.lanes.len().saturating_sub(1) as f32
+        lanes + self.gap * self.lanes.len().saturating_sub(1) as f32
     }
 }
 
@@ -560,18 +581,39 @@ pub fn grid(panels: Vec<Panel>, cross: f32, room: f32, vertical: bool) -> Grid {
     }
 
     let lanes = group(panels, best.0);
-    let (text, shrink, lengths) = shape(best.0, &lanes);
+    let (text, fits, mut lengths) = shape(best.0, &lanes);
+
+    // Length left over goes between the cards and into them, evenly, up to
+    // what is comfortable. Cards enlarged past their normal size give some of
+    // that back to make it; a crowded strip has none and stays as it was.
+    let wants: Vec<f32> = lanes
+        .iter()
+        .map(|lane| {
+            let share = across(cross, lane.len());
+            lane.iter().map(|p| p.breath(share / text, vertical) * text).fold(0.0, f32::max)
+        })
+        .collect();
+    let gaps = lanes.len().saturating_sub(1) as f32;
+    let wanted = wants.iter().sum::<f32>() + AIR * text * gaps;
+    let comfortable = (room - GAP * gaps) / (lengths.iter().sum::<f32>() + wanted).max(1.0);
+    let shrink = comfortable.clamp(0.0, 1.0).max(fits.min(1.0 / text));
+    lengths.iter_mut().for_each(|length| *length *= shrink);
+    let spare = room - lengths.iter().sum::<f32>() - GAP * gaps;
+    let given = (spare / (wanted * shrink).max(1.0)).clamp(0.0, 1.0);
+    for (length, want) in lengths.iter_mut().zip(wants) {
+        *length += want * shrink * given;
+    }
+
     let lanes = lanes
         .into_iter()
         .zip(lengths)
-        .map(|(lane, length)| {
+        .map(|(lane, along)| {
             let share = across(cross, lane.len());
-            let along = length * shrink;
             let (width, height) = if vertical { (share, along) } else { (along, share) };
             lane.into_iter().map(|panel| Cell { panel, width, height }).collect()
         })
         .collect();
-    Grid { lanes, scale: text * shrink }
+    Grid { lanes, scale: text * shrink, gap: GAP + AIR * text * shrink * given }
 }
 
 fn clock_face(time: LocalTime) -> Panel {
@@ -819,7 +861,7 @@ pub fn view<'a, M: Clone + 'a>(
     on_press: impl Fn(Control) -> M + Clone,
     on_dial: impl Fn(Card) -> M + Clone,
 ) -> Element<'a, M> {
-    let scale = grid.scale;
+    let (scale, gap) = (grid.scale, grid.gap);
     let lanes = grid.lanes.into_iter().map(|lane| {
         let cards = lane
             .into_iter()
@@ -831,9 +873,9 @@ pub fn view<'a, M: Clone + 'a>(
         }
     });
     if vertical {
-        Column::with_children(lanes).spacing(GAP).into()
+        Column::with_children(lanes).spacing(gap).into()
     } else {
-        Row::with_children(lanes).spacing(GAP).into()
+        Row::with_children(lanes).spacing(gap).into()
     }
 }
 
@@ -969,9 +1011,16 @@ pub struct Kept {
     face: RefCell<String>,
 }
 
+/// A graph runs to the edges of its card only when the card is small.
+fn graph_margin(card: Size, k: f32, lines: usize) -> f32 {
+    let least = (HEAD + PLOT_MIN + lines as f32 * LINE + 2.0 * PAD) * k;
+    ((card.height - least) / 6.0).clamp(0.0, 4.0 * k)
+}
+
 /// Where a graph's line goes, inside a card of this size.
 fn graph_area(card: Size, k: f32, lines: usize) -> (Rectangle, usize) {
-    let (pad, head, line) = (PAD * k, HEAD * k, LINE * k);
+    let (head, line) = (HEAD * k, LINE * k);
+    let pad = PAD * k + graph_margin(card, k, lines);
     let width = (card.width - 2.0 * pad).max(1.0);
     let height = (card.height - 2.0 * pad).max(1.0);
     // Lines go under the graph, if it keeps a useful height.
@@ -1083,6 +1132,9 @@ impl Drawn<'_> {
             Body::Graph { value, lines, .. } => {
                 let head = HEAD * k;
                 let (area, count) = graph_area(size, k, lines.len());
+                let margin = graph_margin(size, k, lines.len());
+                pen.origin = Point::new(pad + margin, pad + margin);
+                let width = (width - 2.0 * margin).max(1.0);
                 // The number gets the room it needs; the name takes what is left.
                 let big = fitted(value, width * 0.6, 14.0 * k);
                 let used = value.chars().count() as f32 * big * LETTER;
@@ -1341,6 +1393,37 @@ mod tests {
             .iter()
             .flatten()
             .all(|cell| matches!(&cell.panel.body, Body::Gauge { lines, .. } if lines.is_empty())));
+    }
+
+    #[test]
+    fn spare_length_opens_the_cards_up() {
+        let (history, reading, now) = past();
+        let config = Config {
+            cards: vec![Card::Cpu, Card::Gpu, Card::Ram],
+            graphs: vec![Card::Gpu],
+            details: false,
+            ..Config::default()
+        };
+        let laid = |room| {
+            let panels = panels(&reading, &config, None, Some((&history, now)));
+            grid(panels, 88.0, room, true)
+        };
+        let heights = |grid: &Grid| -> Vec<f32> {
+            grid.lanes.iter().map(|lane| lane[0].height).collect()
+        };
+        let (roomy, tight) = (laid(800.0), laid(220.0));
+        assert!(roomy.gap > 2.0 * GAP, "{}", roomy.gap);
+        let tall = heights(&roomy);
+        assert!((tall[0] - tall[1]).abs() < 0.5, "graph as tall as a dial: {tall:?}");
+        assert_eq!(tight.gap, GAP);
+        assert!(tight.length(true) <= 220.5);
+        // Enlarged cards give up some size for the air, but not below normal.
+        let wide = grid(panels(&reading, &config, None, Some((&history, now))), 152.0, 500.0, true);
+        assert!(wide.scale > 1.0 && wide.gap > 2.0 * GAP, "{} {}", wide.scale, wide.gap);
+        assert!(wide.length(true) <= 500.5);
+        // In between, it opens part of the way and still fits.
+        let between = laid(tight.length(true) / tight.scale + 25.0);
+        assert!(between.gap > GAP && between.gap < roomy.gap, "{}", between.gap);
     }
 
     #[test]
@@ -1656,19 +1739,20 @@ mod tests {
         ) -> Element<'a, ()> {
             let cards = panels(reading, config, None, Some(past));
             let grid = grid(cards, width - 8.0, 792.0, true);
+            assert!(grid.length(true) <= 792.5);
             let background = style.background;
             let cards: Element<'a, ()> = view(grid, style, None, true, |_| (), |_| ());
             iced::widget::container(cards)
                 .padding(4)
                 .width(width)
-                .height(560.0)
+                .height(800.0)
                 .style(move |_| background.into())
                 .into()
         }
         let data = (&reading, &config, (&history, now));
         let save = |name: &str, strips: Vec<Element<'_, ()>>, wide: f32| {
             let file = std::path::Path::new(&folder).join(name);
-            let size = Size::new(wide, 560.0);
+            let size = Size::new(wide, 800.0);
             let row: Element<'_, ()> = Row::with_children(strips).spacing(10).into();
             let mut screen = iced_test::Simulator::with_size(iced::Settings::default(), size, row);
             let shot = screen.snapshot(&Theme::Dark).expect("drawing");

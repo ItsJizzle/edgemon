@@ -441,6 +441,91 @@ mod tests {
         }
     }
 
+    /// Draws whole strips as they are used, to judge the room between cards.
+    #[test]
+    fn spacing_snapshots() {
+        let Some(folder) = std::env::var_os("EDGEMON_SNAPSHOTS") else {
+            return;
+        };
+        use edgemon_core::sensors::Sensors;
+        let mut sensors = edgemon_core::sensors::Mock::default();
+        let (mut history, start) = (History::default(), Instant::now() - Duration::from_secs(64));
+        let mut reading = sensors.read(true);
+        for second in 0..64 {
+            reading = sensors.read(true);
+            // As a Mac without fans or graphics memory of its own.
+            reading.vram = None;
+            reading.fans.clear();
+            history.push(start + Duration::from_secs(second), &reading);
+        }
+        let playing = edgemon_core::media::mock();
+        let cards = vec![
+            Card::Clock,
+            Card::Media,
+            Card::Cpu,
+            Card::Gpu,
+            Card::Ram,
+            Card::Processes,
+        ];
+        let strips: Vec<(Config, f32)> = [
+            (96.0, vec![]),
+            (96.0, vec![Card::Gpu, Card::Ram]),
+            (96.0, vec![Card::Cpu, Card::Gpu, Card::Ram]),
+            (160.0, vec![Card::Gpu, Card::Ram]),
+        ]
+        .into_iter()
+        .map(|(width, graphs)| {
+            let config = Config {
+                cards: cards.clone(),
+                graphs,
+                details: false,
+                thickness: width as u32,
+                ..Config::default()
+            };
+            (config, width)
+        })
+        .collect();
+        let all = styles(&strips[0].0);
+        let pages: Vec<Element<'_, Action>> = strips
+            .iter()
+            .map(|(config, width)| {
+                let (all, reading, history, playing) = (&all, &reading, &history, &playing);
+                let look = all.iter().find(|s| s.id == config.theme).unwrap_or(&all[0]);
+                let page = responsive(move |size| {
+                    let scene = Scene {
+                        config,
+                        look,
+                        themes: all,
+                        reading,
+                        history,
+                        playing: Some(playing),
+                        art: None,
+                        menu: Menu::Closed,
+                        menu_opened: start,
+                        fans: None,
+                        offered: &Card::ALL,
+                        can_reserve: false,
+                    };
+                    view(scene, size)
+                });
+                let background = look.background;
+                container(page)
+                    .padding(4)
+                    .width(*width)
+                    .height(873.0)
+                    .style(move |_| background.into())
+                    .into()
+            })
+            .collect();
+        let wide = strips.iter().map(|s| s.1 + 10.0).sum();
+        let row: Element<'_, Action> = Row::with_children(pages).spacing(10).into();
+        let size = Size::new(wide, 873.0);
+        let mut screen = iced_test::Simulator::with_size(iced::Settings::default(), size, row);
+        let shot = screen.snapshot(&Theme::Dark).expect("drawing");
+        let file = std::path::Path::new(&folder).join("spacing.png");
+        assert!(shot.matches_image(file).expect("saving"));
+    }
+
     /// Draws the theme page, at every strip size. Run like `cards`' snapshots.
     #[test]
     fn theme_page_snapshots() {
