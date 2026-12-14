@@ -1,6 +1,38 @@
 # EdgeMon
 
+<img src="assets/icon.png" width="96" alt="EdgeMon icon">
+
 A slim, edge-docked system monitor. So far: live sensor cards you can choose and reorder, a clock, a music card and six themes, for Linux (KDE).
+
+## Download
+
+Get the files from the [latest release](https://github.com/ItsJizzle/edgemon/releases/latest). The repo is private, so sign in to GitHub first.
+
+| Your computer | File |
+|---|---|
+| Mac with an Apple chip | [EdgeMon.dmg](https://github.com/ItsJizzle/edgemon/releases/latest/download/EdgeMon.dmg) |
+| Linux (KDE Plasma on Wayland) | [EdgeMon-x86_64.AppImage](https://github.com/ItsJizzle/edgemon/releases/latest/download/EdgeMon-x86_64.AppImage) |
+
+**Mac**
+
+1. Open `EdgeMon.dmg` and drag EdgeMon onto Applications.
+2. Open EdgeMon. macOS will block it, because it is not signed with a paid Apple account.
+3. Open System Settings > Privacy & Security, scroll down and click **Open Anyway**.
+4. The strip appears at the right edge of the screen. There is no Dock icon.
+
+If a second warning names `media.dylib`, that is EdgeMon's music helper. Allow it in the same place, then quit EdgeMon and open it again.
+
+**Linux**
+
+If you already run EdgeMon from the source folder, quit that first, or opening the download just brings up the old one.
+
+1. Right-click the downloaded file > Properties > Permissions, and tick the box that lets it run as a program.
+2. Double-click it. The strip appears, and EdgeMon adds itself to your application menu.
+3. Keep the file where it is. If you move it, double-click it once so the menu finds it again.
+
+Press Ctrl+Alt+E on Linux, or Control+Option+E on a Mac, to hide or show the strip. Quit is in the strip's menu.
+
+The Mac version is newer, and its code is on the `macos` branch for now.
 
 ## First time on Bazzite
 
