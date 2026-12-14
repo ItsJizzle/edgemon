@@ -19,6 +19,8 @@ use objc2_foundation::{NSPoint, NSRect, NSSize};
 use objc2_quartz_core::CAMediaTimingFunction;
 use raw_window_handle::RawWindowHandle;
 
+use crate::room::Rect;
+
 /// Where the window goes.
 #[derive(Debug, Clone)]
 pub struct Place {
@@ -99,21 +101,35 @@ fn chosen(mtm: MainThreadMarker, place: &Place) -> Option<Retained<NSScreen>> {
         .or_else(|| NSScreen::mainScreen(mtm))
 }
 
-/// Move the window into place. Returns the names of the screens there are.
+/// Move the window into place. Returns the names of the screens there are, and
+/// the usable part of the screen the window went on, counted as for `Rect`.
 /// An `unseen` window is left see-through, to be brought on by `slide`.
-pub fn place(window: &dyn iced::window::Window, place: &Place, unseen: bool) -> Vec<String> {
+pub fn place(
+    window: &dyn iced::window::Window,
+    place: &Place,
+    unseen: bool,
+) -> (Vec<String>, Option<Rect>) {
     let Some(mtm) = MainThreadMarker::new() else {
         eprintln!("edgemon: the window can only be placed from the main thread");
-        return Vec::new();
+        return (Vec::new(), None);
     };
     let screens = NSScreen::screens(mtm).to_vec();
     let names = names(&screens);
 
     let Some(ns_window) = ns_window(window) else {
-        return names;
+        return (names, None);
     };
     let Some(screen) = chosen(mtm, place) else {
-        return names;
+        return (names, None);
+    };
+    let usable = screen.visibleFrame();
+    // Windows are counted down from the top of the first screen.
+    let main_height = screens.first().map_or(0.0, |first| first.frame().size.height);
+    let usable = Rect {
+        x: usable.origin.x,
+        y: main_height - (usable.origin.y + usable.size.height),
+        width: usable.size.width,
+        height: usable.size.height,
     };
 
     if place.docked {
@@ -136,7 +152,7 @@ pub fn place(window: &dyn iced::window::Window, place: &Place, unseen: bool) -> 
     ns_window.setFrame_display(rect, true);
     ns_window.setAlphaValue(if unseen { 0.0 } else { 1.0 });
     ns_window.orderFrontRegardless();
-    names
+    (names, Some(usable))
 }
 
 /// Seconds to come on, and to leave: leaving is quicker.

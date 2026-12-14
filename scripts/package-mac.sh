@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # Usage: ./scripts/package-mac.sh   (makes target/package/EdgeMon.dmg, Apple Silicon)
+#        ./scripts/package-mac.sh --app   (only target/package/mac/dmg/EdgeMon.app)
 set -euo pipefail
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
@@ -45,6 +46,11 @@ PLIST
 codesign --force --sign - "$app/Contents/Frameworks/media.dylib"
 codesign --force --sign - "$app"
 codesign --verify --strict --deep "$app"
+
+if [ "${1:-}" = "--app" ]; then
+  echo "Made $app (version $version)"
+  exit 0
+fi
 
 ln -s /Applications "$out/dmg/Applications"
 hdiutil create -quiet -volname EdgeMon -srcfolder "$out/dmg" -format UDZO "$root/target/package/EdgeMon.dmg"

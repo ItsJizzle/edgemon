@@ -22,6 +22,8 @@ mod app;
 mod appkit;
 #[cfg(target_os = "macos")]
 mod mac;
+#[cfg(target_os = "macos")]
+mod room;
 
 #[cfg(target_os = "linux")]
 fn main() -> Result<(), iced_exwlshell::Error> {

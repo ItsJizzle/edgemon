@@ -63,6 +63,8 @@ pub struct Scene<'a> {
     pub offered: &'a [Card],
     /// Whether other windows can be kept out from under the strip.
     pub can_reserve: bool,
+    /// That is switched on, but the system has not allowed it yet (macOS).
+    pub needs_access: bool,
 }
 
 /// The cards (or the menu), with the fan and menu buttons pinned at the end.
@@ -214,7 +216,11 @@ fn menu_items(scene: &Scene, vertical: bool) -> Vec<Item<Action>> {
                 button(if config.pinned { "Docked" } else { "Floating" }, Command::TogglePin),
             ];
             if scene.can_reserve {
-                let reserve = if config.reserve { "Windows: beside" } else { "Windows: under" };
+                let reserve = match (config.reserve, scene.needs_access) {
+                    (true, true) => "Windows: no access",
+                    (true, false) => "Windows: beside",
+                    (false, _) => "Windows: under",
+                };
                 buttons.push(button(reserve, Command::ToggleReserve));
             }
             buttons.push(button("Next screen", Command::NextScreen));
@@ -505,6 +511,7 @@ mod tests {
                         fans: None,
                         offered: &Card::ALL,
                         can_reserve: false,
+                        needs_access: false,
                     };
                     view(scene, size)
                 });
@@ -568,6 +575,7 @@ mod tests {
                         fans: None,
                         offered: &Card::ALL,
                         can_reserve: false,
+                        needs_access: false,
                     };
                     view(scene, size)
                 });

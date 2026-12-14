@@ -21,6 +21,7 @@ use iced::{window, Element, Length, Size, Subscription, Task};
 
 use crate::appkit::{self, Place};
 use crate::cards::Style;
+use crate::room::{self, Rect, Room, Space};
 use crate::strip::{self, Action, Menu, Scene};
 
 const VARIANT: &str = "native";
@@ -53,8 +54,9 @@ enum Message {
     Theme(String),
     /// The colour picker answered; `true` is the second colour.
     Picked(bool, Option<Rgb>),
-    /// The window is in place; these are the screens there are.
-    Placed(Vec<String>),
+    /// The window is in place: the screens there are, and the usable part of
+    /// the one it is on.
+    Placed((Vec<String>, Option<Rect>)),
     /// The new window has had time to draw: slide it on.
     Appear,
     /// The strip has finished sliding off; the number says for which hide.
@@ -90,6 +92,11 @@ struct App {
     /// Counts slides, so a hide that was overtaken does not close the window.
     slides: u64,
     screens: Vec<String>,
+    /// The usable part of the strip's screen, for keeping windows out.
+    usable: Option<Rect>,
+    room: Room,
+    /// Whether macOS lets us move other apps' windows.
+    trusted: bool,
     styles: Vec<Style>,
     /// `None` with `--mock`, which has no real player behind it.
     player: Option<mac_media::Remote>,
@@ -183,6 +190,9 @@ impl App {
             placed: false,
             slides: 0,
             screens: Vec::new(),
+            usable: None,
+            room: Room::new(),
+            trusted: room::trusted(),
             styles: Vec::new(),
             player,
             playing: None,
@@ -329,15 +339,37 @@ impl App {
         }
     }
 
+    /// Keep other windows out from under a docked strip that is showing, if asked.
+    fn keep_room(&mut self) {
+        let config = &self.controller.config;
+        let wanted = config.reserve && config.pinned && self.controller.visible;
+        let space = self.usable.filter(|_| wanted).map(|screen| Space {
+            screen,
+            edge: config.edge,
+            thickness: f64::from(config.thickness),
+        });
+        self.room.keep(space);
+    }
+
     fn update(&mut self, message: Message) -> Task<Message> {
+        let task = self.act(message);
+        self.keep_room();
+        task
+    }
+
+    fn act(&mut self, message: Message) -> Task<Message> {
         match message {
-            Message::Tick => self.refresh(),
+            Message::Tick => {
+                self.trusted = room::trusted();
+                self.refresh();
+            }
             Message::Menu(page) => {
                 self.menu = page;
                 self.menu_opened = Instant::now();
             }
-            Message::Placed(screens) => {
+            Message::Placed((screens, usable)) => {
                 self.screens = screens;
+                self.usable = usable;
                 self.placed = true;
             }
             Message::Appear if self.unseen => {
@@ -374,7 +406,16 @@ impl App {
             // No fan control here: a MacBook Air has no fans.
             Message::Command(Command::Boost | Command::FanAuto) => {}
             Message::Command(command) => {
-                return match self.controller.apply(command, &self.screens) {
+                let effect = self.controller.apply(command, &self.screens);
+                if command == Command::ToggleReserve {
+                    self.trusted = room::trusted();
+                    if self.controller.config.reserve && !self.trusted {
+                        room::ask();
+                    }
+                    // Nothing about our own window changes.
+                    return Task::none();
+                }
+                return match effect {
                     Effect::Nothing => Task::none(),
                     Effect::Show => {
                         // A window still sliding off turns round; else a new one.
@@ -392,10 +433,15 @@ impl App {
                     Effect::Hide => self.slide(false),
                     Effect::Pick(second) => self.pick(second),
                     Effect::Rebuild => {
+                        // Windows go back until we know where the strip ends up.
+                        self.usable = None;
                         let close = self.close();
                         Task::batch([close, self.open(false)])
                     }
-                    Effect::Quit => std::process::exit(0),
+                    Effect::Quit => {
+                        self.room.stop();
+                        std::process::exit(0)
+                    }
                 };
             }
             // Closed by the user, not by us: treat it as hidden.
@@ -453,7 +499,8 @@ impl App {
             menu_opened: self.menu_opened,
             fans: None,
             offered: &Card::ALL,
-            can_reserve: false,
+            can_reserve: true,
+            needs_access: self.controller.config.reserve && !self.trusted,
         }
     }
 }

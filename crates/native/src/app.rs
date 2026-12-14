@@ -630,6 +630,7 @@ impl App {
             fans: self.fan_state.ready.then(|| self.boost_label()),
             offered: &Card::ALL,
             can_reserve: true,
+            needs_access: false,
         }
     }
 }

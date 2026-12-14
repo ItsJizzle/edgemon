@@ -193,7 +193,25 @@ cd ~/projects/edgemon && ./scripts/run.sh native
 | Switch to another desktop (Control+arrow) | The strip is there too |
 | **Quit** | It closes |
 
-Other windows go under the strip on a Mac; it cannot reserve space.
+### Keeping windows out from under the strip
+
+A Mac cannot reserve screen space, so EdgeMon moves windows instead. That needs the Accessibility permission, which lets it read and control other apps' windows. Open the app itself, so macOS gives the permission to EdgeMon and not to your Terminal:
+
+```bash
+cd ~/projects/edgemon && ./scripts/package-mac.sh --app && open target/package/mac/dmg/EdgeMon.app
+```
+
+| Try | You should see |
+|---|---|
+| Three-bar button > **Window** > **Windows: under** | macOS asks about Accessibility. **Open System Settings**, then switch EdgeMon on. The button reads **Windows: no access** until you do, then **Windows: beside** |
+| Maximise a window | It narrows to end at the strip, a moment later |
+| Drag a window under the strip and let go | It jumps beside the strip |
+| Control+Option+E | The strip leaves and windows it had moved go back; press again and they make room |
+| Press **Windows: beside** | Back to **under**; windows stay where you put them |
+
+The app is not signed with a paid Apple account, so macOS forgets the permission when EdgeMon is rebuilt or updated. If the switch is on in System Settings but the button says no access, remove EdgeMon there with **−** and add it again.
+
+Full screen windows are left alone. Some apps will not go narrower than a certain width, and stay partly under.
 
 Measure it with the strip showing (60 seconds):
 
