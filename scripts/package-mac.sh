@@ -43,8 +43,16 @@ cat > "$app/Contents/Info.plist" <<PLIST
 PLIST
 
 # Signed without an Apple account: enough to run, not enough to skip the warning.
+# With our own certificate (signing-cert-mac.sh) macOS also keeps the app's
+# permissions from one build to the next. Only the app needs it, so macOS asks
+# about the key once a build.
+identity="-"
+if [[ "$(security find-identity -p codesigning)" == *'"EdgeMon Local Signing"'* ]]; then
+  identity="EdgeMon Local Signing"
+  echo "Signing with our own certificate: answer Allow if macOS asks."
+fi
 codesign --force --sign - "$app/Contents/Frameworks/media.dylib"
-codesign --force --sign - "$app"
+codesign --force --sign "$identity" "$app"
 codesign --verify --strict --deep "$app"
 
 if [ "${1:-}" = "--app" ]; then
