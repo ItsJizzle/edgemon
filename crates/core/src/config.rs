@@ -142,6 +142,14 @@ pub struct Config {
     pub monitor: Option<String>,
     pub cpu_dial: Dial,
     pub gpu_dial: Dial,
+    /// How long the Boost button lasts.
+    pub boost_minutes: u64,
+    /// Boost by itself while the CPU or GPU is hot.
+    pub fan_auto: bool,
+    /// Whether the automatic boost watches temperature (°C) or load (%).
+    pub fan_watch: Dial,
+    pub fan_on: f32,
+    pub fan_off: f32,
     /// The cards on the strip, in order.
     pub cards: Vec<Card>,
     /// Theme file name, without `.json`.
@@ -158,6 +166,11 @@ impl Default for Config {
             monitor: None,
             cpu_dial: Dial::default(),
             gpu_dial: Dial::default(),
+            boost_minutes: 10,
+            fan_auto: false,
+            fan_watch: Dial::Temp,
+            fan_on: 80.0,
+            fan_off: 70.0,
             cards: Card::ALL.to_vec(),
             theme: "neon".into(),
         }

@@ -71,6 +71,7 @@ impl Controller {
             }
             Command::CpuDial => self.config.cpu_dial = self.config.cpu_dial.other(),
             Command::GpuDial => self.config.gpu_dial = self.config.gpu_dial.other(),
+            Command::FanAuto => self.config.fan_auto = !self.config.fan_auto,
             Command::ToggleCard(card) => {
                 let cards = &mut self.config.cards;
                 match cards.iter().position(|c| *c == card) {

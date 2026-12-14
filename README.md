@@ -61,7 +61,7 @@ cd ~/projects/edgemon && ./scripts/run.sh native
 | Start | A clock card with the time and date |
 | Menu > the theme's name (starts as **Neon**) | Next theme: Neon, Cyberpunk, Phosphor, Dracula, Amber VFD, Mono |
 | Menu > **Cards** > **Music** (only if it is greyed out), then **Back** | A music card under the clock, or at the end if you have saved settings. With no player open it says "Nothing playing" |
-| Play something in a browser, then in a music app | Title, artist and a picture where the player provides one. Spotify's cover art is downloaded from its picture server (`i.scdn.co`), the only place EdgeMon ever connects to |
+| Play something in a browser, then in a music app | Title, artist and a picture where the player provides one. Spotify's cover art is downloaded from its picture server (`i.scdn.co`), the only place on the internet EdgeMon connects to |
 | The three buttons on the music card | Previous, play or pause, next. A faded button is one the player does not offer |
 | Compare with KDE System Monitor | Numbers close to each other |
 | **Menu** | The buttons replace the cards; **Back** returns |
@@ -86,6 +86,26 @@ To print the readings in the terminal without opening the strip:
 ```bash
 cd ~/projects/edgemon && ./scripts/run.sh native --sensors
 ```
+
+## Fan boost
+
+EdgeMon switches between Modes you saved in CoolerControl; it never sets a fan speed itself.
+
+1. Install CoolerControl: `ujust install-coolercontrol install`
+2. In http://localhost:11987, save a Mode called `Standard` (everyday) and one called `Boost` (fans up).
+3. Make an access token with **Write Access**, then run `~/projects/edgemon/scripts/save-token.sh` and paste it.
+4. Restart EdgeMon. A **Boost** button appears above **Menu**.
+
+| Try | You should see |
+|---|---|
+| Press **Boost** | Fans speed up; the button counts down from 10:00 |
+| Press it again | Fans settle; the Mode you were on before is back |
+| Let it run out | The same, by itself |
+| Press **Boost**, then **Menu** > **Quit** | The old Mode comes back as it closes |
+| Press **Boost**, then force-close EdgeMon | The old Mode comes back when the 10 minutes are up |
+| Menu > **Auto off** | Reads **Auto fans**: boosts by itself when the CPU or GPU reaches 80 °C, until both are 70 °C or lower |
+
+To change the times and temperatures, edit `boost_minutes`, `fan_on` and `fan_off` in `~/.config/edgemon/native.json` while EdgeMon is closed. Set `fan_watch` to `"load"` to go by load instead.
 
 ## Your own themes
 

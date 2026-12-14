@@ -1,7 +1,8 @@
 use std::sync::Mutex;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use edgemon_core::config::{Card, Config, Dial};
+use edgemon_core::coolercontrol::{self, FanState};
 use edgemon_core::media::{self, Control, Playing};
 use edgemon_core::mpris;
 use edgemon_core::sensors::{self, Reading, Sensors};
@@ -33,6 +34,14 @@ fn playing() -> impl Stream<Item = Message> {
     futures::stream::iter(receiver).flatten().map(Message::Playing)
 }
 
+/// What the fans are doing, on its way from the fan thread.
+static FANS: Mutex<Option<UnboundedReceiver<FanState>>> = Mutex::new(None);
+
+fn fans() -> impl Stream<Item = Message> {
+    let receiver = FANS.lock().ok().and_then(|mut slot| slot.take());
+    futures::stream::iter(receiver).flatten().map(Message::Fans)
+}
+
 /// Commands from `--toggle` and the hotkey wait here for the UI to pick them up.
 static COMMANDS: Mutex<Option<UnboundedReceiver<Command>>> = Mutex::new(None);
 
@@ -49,6 +58,7 @@ enum Message {
     Command(Command),
     Playing(Option<Playing>),
     Media(Control),
+    Fans(FanState),
     ScreenAdded(String),
     ScreenRemoved(String),
     Closed(window::Id),
@@ -77,6 +87,9 @@ struct App {
     playing: Option<Playing>,
     /// The playing picture, ready to draw.
     art: Option<(u64, image::Handle)>,
+    /// `None` until the user has given EdgeMon a CoolerControl token.
+    fans: Option<coolercontrol::Remote>,
+    fan_state: FanState,
 }
 
 pub fn run() -> Result<(), iced_exwlshell::Error> {
@@ -103,8 +116,20 @@ pub fn run() -> Result<(), iced_exwlshell::Error> {
         })
     });
     let controller = launch.controller;
+    // Made-up readings must never move a real fan.
+    let fan_remote = (!mock)
+        .then(|| {
+            let (sender, receiver) = unbounded();
+            if let Ok(mut slot) = FANS.lock() {
+                *slot = Some(receiver);
+            }
+            coolercontrol::spawn(VARIANT, move |state| {
+                let _ = sender.unbounded_send(state);
+            })
+        })
+        .flatten();
     daemon(
-        move || App::new(controller.clone(), mock, shell_events.clone(), player.clone()),
+        move || App::new(controller.clone(), mock, shell_events.clone(), player.clone(), fan_remote.clone()),
         || "edgemon".to_string(),
         App::update,
         App::view,
@@ -132,6 +157,7 @@ impl App {
         mock: bool,
         shell: ShellReceiver,
         player: Option<mpris::Remote>,
+        fans: Option<coolercontrol::Remote>,
     ) -> (Self, Task<Message>) {
         let mut app = Self {
             controller,
@@ -145,12 +171,18 @@ impl App {
             player,
             playing: None,
             art: None,
+            fans,
+            fan_state: FanState::default(),
         };
+        app.send_fan_rule();
         if mock {
             app.show_playing(Some(media::mock()));
         }
         app.reading = app.read();
         let task = app.open();
+        if let Some(player) = &app.player {
+            player.refresh();
+        }
         (app, task)
     }
 
@@ -214,14 +246,51 @@ impl App {
 
     /// Processes are only listed while their card is on the strip.
     fn read(&mut self) -> Reading {
-        let processes = self.controller.config.cards.contains(&Card::Processes);
-        if self.controller.config.cards.contains(&Card::Media) {
+        let shown = self.window.is_some();
+        let processes = shown && self.controller.config.cards.contains(&Card::Processes);
+        if shown && self.controller.config.cards.contains(&Card::Media) {
             if let Some(player) = &self.player {
                 // The answer comes back later as `Message::Playing`.
                 player.refresh();
             }
         }
         self.sensors.read(processes)
+    }
+
+    fn send_fan_rule(&self) {
+        let config = &self.controller.config;
+        if let Some(fans) = &self.fans {
+            fans.rule(config.fan_auto.then_some((config.fan_on, config.fan_off)));
+        }
+    }
+
+    /// The hottest (or busiest) of CPU and GPU, for the automatic boost.
+    fn report_to_fans(&self) {
+        let Some(fans) = self.fans.as_ref().filter(|_| self.controller.config.fan_auto) else {
+            return;
+        };
+        let watch = self.controller.config.fan_watch;
+        let value = [Some(&self.reading.cpu), self.reading.gpu.as_ref()]
+            .into_iter()
+            .flatten()
+            .filter_map(|p| match watch {
+                Dial::Temp => p.temp_c,
+                Dial::Load => Some(p.load),
+            })
+            .reduce(f32::max);
+        fans.reading(value);
+    }
+
+    /// The Boost button's label, with the time left on a timed boost.
+    fn boost_label(&self) -> String {
+        match (self.fan_state.boosting, self.fan_state.until) {
+            (false, _) => "Boost".into(),
+            (true, Some(until)) => {
+                let left = until.saturating_duration_since(Instant::now()).as_secs();
+                format!("{}:{:02}", left / 60, left % 60)
+            }
+            (true, None) => "Boosting".into(),
+        }
     }
 
     /// Make the picture ready once, not on every redraw.
@@ -245,7 +314,11 @@ impl App {
 
     fn update(&mut self, message: Message) -> Task<Message> {
         match message {
-            Message::Tick => self.reading = self.read(),
+            Message::Tick => {
+                self.reading = self.read();
+                self.report_to_fans();
+            }
+            Message::Fans(state) => self.fan_state = state,
             Message::Menu(page) => self.menu = page,
             Message::Playing(playing) => self.show_playing(playing),
             Message::Media(control) => match &self.player {
@@ -258,13 +331,33 @@ impl App {
                 }
                 None => {}
             },
+            Message::Command(Command::Boost) => {
+                if let Some(fans) = &self.fans {
+                    let minutes = self.controller.config.boost_minutes.clamp(1, 120);
+                    fans.toggle(Duration::from_secs(minutes * 60));
+                }
+            }
             Message::Command(command) => {
-                return match self.controller.apply(command, &self.screens) {
+                if command == Command::Quit {
+                    // Leave the fans as they were found.
+                    if let Some(fans) = &self.fans {
+                        fans.stop();
+                    }
+                }
+                let effect = self.controller.apply(command, &self.screens);
+                if command == Command::FanAuto {
+                    self.send_fan_rule();
+                }
+                return match effect {
                     Effect::Nothing => Task::none(),
                     Effect::Show => {
                         // Read now, so the cards do not show old numbers.
                         self.reading = self.read();
-                        self.open()
+                        let task = self.open();
+                        if let Some(player) = &self.player {
+                            player.refresh();
+                        }
+                        task
                     }
                     Effect::Hide => self.close(),
                     Effect::Rebuild => {
@@ -295,6 +388,7 @@ impl App {
         let mut all = vec![
             Subscription::run(commands),
             Subscription::run(playing),
+            Subscription::run(fans),
             window::close_events().map(Message::Closed),
             self.shell.listen().filter_map(|event| match event {
                 ShellEvent::OutputAdded(output) => output.info.name.map(Message::ScreenAdded),
@@ -305,6 +399,9 @@ impl App {
         // Hidden means no timer, so no readings and no redraws.
         if self.window.is_some() {
             all.push(iced::time::every(Duration::from_secs(1)).map(|_| Message::Tick));
+        } else if self.fans.is_some() && self.controller.config.fan_auto {
+            // The automatic boost still needs temperatures, only less often.
+            all.push(iced::time::every(Duration::from_secs(5)).map(|_| Message::Tick));
         }
         Subscription::batch(all)
     }
@@ -351,7 +448,9 @@ impl App {
             .collect();
         let (available, button) =
             if vertical { (size.height, BUTTON_HEIGHT) } else { (size.width, BUTTON_WIDTH) };
-        let scale = cards::fit(&lengths, available, button);
+        let ready = self.fan_state.ready;
+        let buttons = if ready { 2.0 * button + GAP } else { button };
+        let scale = cards::fit(&lengths, available, buttons);
 
         let mut items: Vec<Element<'_, Message>> = Vec::new();
         let art = self.art.as_ref().map(|(_, handle)| handle);
@@ -359,6 +458,10 @@ impl App {
             let card =
                 cards::view(panel, scale, self.look(), art, inside, vertical, Message::Media);
             items.push(card);
+        }
+        if ready {
+            let press = Message::Command(Command::Boost);
+            items.push(menu_button(self.look(), self.boost_label(), press));
         }
         items.push(menu_button(self.look(), "Menu", Message::Menu(Menu::Main)));
         items
@@ -368,7 +471,7 @@ impl App {
         let look = self.look();
         let config = &self.controller.config;
         let command = Message::Command;
-        let labels = [
+        let mut labels = vec![
             ("Back", Message::Menu(Menu::Closed)),
             ("Cards", Message::Menu(Menu::Cards)),
             (look.name.as_str(), command(Command::NextTheme)),
@@ -385,6 +488,10 @@ impl App {
             ("Hide", command(Command::Hide)),
             ("Quit", command(Command::Quit)),
         ];
+        if self.fans.is_some() {
+            let auto = if config.fan_auto { "Auto fans" } else { "Auto off" };
+            labels.insert(labels.len() - 2, (auto, command(Command::FanAuto)));
+        }
         labels.into_iter().map(|(label, message)| menu_button(look, label, message)).collect()
     }
 
@@ -438,8 +545,8 @@ fn float_size(config: &Config, reading: &Reading, playing: Option<&Playing>) -> 
         let length = (cards + BUTTON_HEIGHT + 8.0).clamp(320.0, 1300.0);
         (config.thickness, length as u32)
     } else {
-        // Twelve menu buttons side by side need this much.
-        let length = (cards + BUTTON_WIDTH + 8.0).clamp(800.0, 3000.0);
+        // Thirteen menu buttons side by side need this much.
+        let length = (cards + BUTTON_WIDTH + 8.0).clamp(870.0, 3000.0);
         (length as u32, config.thickness)
     }
 }
@@ -485,7 +592,11 @@ fn dial_label(name: &str, dial: Dial) -> &'static str {
     }
 }
 
-fn menu_button<'a>(look: &Style, label: &'a str, message: Message) -> Element<'a, Message> {
+fn menu_button<'a>(
+    look: &Style,
+    label: impl text::IntoFragment<'a>,
+    message: Message,
+) -> Element<'a, Message> {
     button(text(label).size(11).font(look.font).center().width(Length::Fill))
         .width(Length::Fixed(62.0))
         .padding([4, 2])

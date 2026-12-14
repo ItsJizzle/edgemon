@@ -4,6 +4,9 @@ pub mod command;
 pub mod config;
 pub mod controller;
 #[cfg(target_os = "linux")]
+pub mod coolercontrol;
+pub mod fans;
+#[cfg(target_os = "linux")]
 pub mod hotkey;
 pub mod ipc;
 pub mod media;
@@ -39,6 +42,9 @@ Options (with EdgeMon already running, these control it):
   --card NAME     show or hide a card: clock, media, cpu, gpu, ram, vram,
                   disk, network, fans, uptime or processes
   --theme         next theme
+  --boost         fan boost on/off (needs CoolerControl set up)
+  --fan-auto      boost by itself when hot, on/off
+  --fan-restore   end a boost left on by a crash
   --card-up NAME  move a card one place earlier
   --quit
   --mock          fake readings (only when starting)
@@ -53,6 +59,14 @@ pub fn start(variant: &str) -> Option<Launch> {
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--mock" => mock = true,
+            #[cfg(target_os = "linux")]
+            "--fan-restore" => {
+                if let Err(error) = coolercontrol::restore(variant) {
+                    eprintln!("edgemon: could not undo the fan boost: {error}");
+                    std::process::exit(1);
+                }
+                return None;
+            }
             "--sensors" => {
                 print_sensors();
                 return None;

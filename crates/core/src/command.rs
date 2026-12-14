@@ -21,6 +21,10 @@ pub enum Command {
     /// Move a card one place earlier.
     CardUp(Card),
     NextTheme,
+    /// Start a fan boost, or end it.
+    Boost,
+    /// Boost by itself when hot, on or off.
+    FanAuto,
     Quit,
 }
 
@@ -42,6 +46,8 @@ impl Command {
             "card" => Self::ToggleCard(Card::parse(value?)?),
             "card-up" => Self::CardUp(Card::parse(value?)?),
             "theme" => Self::NextTheme,
+            "boost" => Self::Boost,
+            "fan-auto" => Self::FanAuto,
             "quit" => Self::Quit,
             _ => return None,
         })
@@ -63,6 +69,8 @@ impl Command {
             Self::ToggleCard(card) => format!("card {}", card.name()),
             Self::CardUp(card) => format!("card-up {}", card.name()),
             Self::NextTheme => "theme".into(),
+            Self::Boost => "boost".into(),
+            Self::FanAuto => "fan-auto".into(),
             Self::Quit => "quit".into(),
         }
     }
@@ -94,6 +102,8 @@ mod tests {
             Command::ToggleCard(Card::Vram),
             Command::CardUp(Card::Processes),
             Command::NextTheme,
+            Command::Boost,
+            Command::FanAuto,
             Command::Quit,
         ];
         for command in all {
