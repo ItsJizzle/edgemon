@@ -22,6 +22,6 @@ fi
 
 distrobox enter "$BOX" -- sudo dnf install -y \
   git gh gcc rust cargo pkgconf-pkg-config \
-  wayland-devel libxkbcommon-devel
+  wayland-devel libxkbcommon-devel dbus-daemon
 
 echo "Tools are ready. Next: ./scripts/build.sh"

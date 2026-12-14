@@ -55,6 +55,8 @@ impl Edge {
 #[serde(rename_all = "lowercase")]
 pub enum Card {
     Clock,
+    /// What is playing, with buttons to control it.
+    Media,
     Cpu,
     Gpu,
     Ram,
@@ -67,8 +69,9 @@ pub enum Card {
 }
 
 impl Card {
-    pub const ALL: [Card; 10] = [
+    pub const ALL: [Card; 11] = [
         Self::Clock,
+        Self::Media,
         Self::Cpu,
         Self::Gpu,
         Self::Ram,
@@ -83,6 +86,7 @@ impl Card {
     pub fn name(self) -> &'static str {
         match self {
             Self::Clock => "clock",
+            Self::Media => "media",
             Self::Cpu => "cpu",
             Self::Gpu => "gpu",
             Self::Ram => "ram",

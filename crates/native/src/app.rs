@@ -2,11 +2,13 @@ use std::sync::Mutex;
 use std::time::Duration;
 
 use edgemon_core::config::{Card, Config, Dial};
+use edgemon_core::media::{self, Control, Playing};
+use edgemon_core::mpris;
 use edgemon_core::sensors::{self, Reading, Sensors};
 use edgemon_core::{Command, Controller, Edge, Effect};
 use futures::channel::mpsc::{unbounded, UnboundedReceiver};
 use futures::{Stream, StreamExt};
-use iced::widget::{button, canvas, container, responsive, text, Column, Row};
+use iced::widget::{button, container, image, responsive, text, Column, Row};
 use iced::{window, Alignment, Border, Color, Element, Length, Size, Subscription, Task, Theme};
 use iced_exwlshell::actions::IcedXdgWindowSettings;
 use iced_exwlshell::daemon;
@@ -17,11 +19,19 @@ use iced_exwlshell::settings::{ExWlSettings, LayerShellSettings, StartMode};
 use iced_exwlshell::to_layer_message;
 use iced_wayland_subscriber::shell::{self, ShellEvent, ShellReceiver};
 
-use crate::cards::{self, Drawn, Style, GAP};
+use crate::cards::{self, Style, GAP};
 
 const VARIANT: &str = "native";
 const APP_ID: &str = "app.edgemon.Native";
 const TRIGGER: &str = "CTRL+ALT+e";
+
+/// What is playing, on its way from the media thread.
+static PLAYING: Mutex<Option<UnboundedReceiver<Option<Playing>>>> = Mutex::new(None);
+
+fn playing() -> impl Stream<Item = Message> {
+    let receiver = PLAYING.lock().ok().and_then(|mut slot| slot.take());
+    futures::stream::iter(receiver).flatten().map(Message::Playing)
+}
 
 /// Commands from `--toggle` and the hotkey wait here for the UI to pick them up.
 static COMMANDS: Mutex<Option<UnboundedReceiver<Command>>> = Mutex::new(None);
@@ -37,6 +47,8 @@ enum Message {
     Tick,
     Menu(Menu),
     Command(Command),
+    Playing(Option<Playing>),
+    Media(Control),
     ScreenAdded(String),
     ScreenRemoved(String),
     Closed(window::Id),
@@ -60,6 +72,11 @@ struct App {
     screens: Vec<String>,
     shell: ShellReceiver,
     styles: Vec<Style>,
+    /// `None` with `--mock`, which has no real player behind it.
+    player: Option<mpris::Remote>,
+    playing: Option<Playing>,
+    /// The playing picture, ready to draw.
+    art: Option<(u64, image::Handle)>,
 }
 
 pub fn run() -> Result<(), iced_exwlshell::Error> {
@@ -76,9 +93,18 @@ pub fn run() -> Result<(), iced_exwlshell::Error> {
 
     let (shell_broadcast, shell_events) = shell::channel();
     let mock = launch.mock;
+    let player = (!mock).then(|| {
+        let (sender, receiver) = unbounded();
+        if let Ok(mut slot) = PLAYING.lock() {
+            *slot = Some(receiver);
+        }
+        mpris::spawn(move |playing| {
+            let _ = sender.unbounded_send(playing);
+        })
+    });
     let controller = launch.controller;
     daemon(
-        move || App::new(controller.clone(), mock, shell_events.clone()),
+        move || App::new(controller.clone(), mock, shell_events.clone(), player.clone()),
         || "edgemon".to_string(),
         App::update,
         App::view,
@@ -101,7 +127,12 @@ pub fn run() -> Result<(), iced_exwlshell::Error> {
 }
 
 impl App {
-    fn new(controller: Controller, mock: bool, shell: ShellReceiver) -> (Self, Task<Message>) {
+    fn new(
+        controller: Controller,
+        mock: bool,
+        shell: ShellReceiver,
+        player: Option<mpris::Remote>,
+    ) -> (Self, Task<Message>) {
         let mut app = Self {
             controller,
             sensors: sensors::source(mock),
@@ -111,7 +142,13 @@ impl App {
             screens: Vec::new(),
             shell,
             styles: edgemon_core::theme::all().iter().map(Style::new).collect(),
+            player,
+            playing: None,
+            art: None,
         };
+        if mock {
+            app.show_playing(Some(media::mock()));
+        }
         app.reading = app.read();
         let task = app.open();
         (app, task)
@@ -164,7 +201,7 @@ impl App {
                 ..Default::default()
             })
         } else {
-            let (width, height) = float_size(config, &self.reading);
+            let (width, height) = float_size(config, &self.reading, self.playing.as_ref());
             Message::base_window_open(IcedXdgWindowSettings {
                 size: Some(PixelSize::px(width, height)),
                 app_id: Some(APP_ID.into()),
@@ -178,7 +215,25 @@ impl App {
     /// Processes are only listed while their card is on the strip.
     fn read(&mut self) -> Reading {
         let processes = self.controller.config.cards.contains(&Card::Processes);
+        if self.controller.config.cards.contains(&Card::Media) {
+            if let Some(player) = &self.player {
+                // The answer comes back later as `Message::Playing`.
+                player.refresh();
+            }
+        }
         self.sensors.read(processes)
+    }
+
+    /// Make the picture ready once, not on every redraw.
+    fn show_playing(&mut self, playing: Option<Playing>) {
+        let art = playing.as_ref().and_then(|p| p.art.as_ref());
+        if art.map(|a| a.id) != self.art.as_ref().map(|(id, _)| *id) {
+            self.art = art.map(|a| {
+                let pixels = a.pixels.to_vec();
+                (a.id, image::Handle::from_rgba(a.width, a.height, pixels))
+            });
+        }
+        self.playing = playing;
     }
 
     fn close(&mut self) -> Task<Message> {
@@ -192,6 +247,17 @@ impl App {
         match message {
             Message::Tick => self.reading = self.read(),
             Message::Menu(page) => self.menu = page,
+            Message::Playing(playing) => self.show_playing(playing),
+            Message::Media(control) => match &self.player {
+                Some(player) => player.control(control),
+                // With made-up music, only play and pause do anything.
+                None if control == Control::PlayPause => {
+                    if let Some(playing) = &mut self.playing {
+                        playing.playing = !playing.playing;
+                    }
+                }
+                None => {}
+            },
             Message::Command(command) => {
                 return match self.controller.apply(command, &self.screens) {
                     Effect::Nothing => Task::none(),
@@ -228,6 +294,7 @@ impl App {
     fn subscription(&self) -> Subscription<Message> {
         let mut all = vec![
             Subscription::run(commands),
+            Subscription::run(playing),
             window::close_events().map(Message::Closed),
             self.shell.listen().filter_map(|event| match event {
                 ShellEvent::OutputAdded(output) => output.info.name.map(Message::ScreenAdded),
@@ -275,7 +342,8 @@ impl App {
 
     /// The cards, shrunk if need be so that none is cut off.
     fn card_items(&self, size: Size, inside: f32, vertical: bool) -> Vec<Element<'_, Message>> {
-        let panels = cards::panels(&self.reading, &self.controller.config);
+        let panels =
+            cards::panels(&self.reading, &self.controller.config, self.playing.as_ref());
         let lengths: Vec<f32> = panels
             .iter()
             .map(|panel| panel.size(inside, vertical))
@@ -286,14 +354,11 @@ impl App {
         let scale = cards::fit(&lengths, available, button);
 
         let mut items: Vec<Element<'_, Message>> = Vec::new();
+        let art = self.art.as_ref().map(|(_, handle)| handle);
         for panel in panels {
-            let (width, height) = panel.size(inside, vertical);
-            items.push(
-                canvas(Drawn { panel, scale, style: self.look() })
-                    .width(Length::Fixed(width * scale))
-                    .height(Length::Fixed(height * scale))
-                    .into(),
-            );
+            let card =
+                cards::view(panel, scale, self.look(), art, inside, vertical, Message::Media);
+            items.push(card);
         }
         items.push(menu_button(self.look(), "Menu", Message::Menu(Menu::Main)));
         items
@@ -361,10 +426,10 @@ const BUTTON_HEIGHT: f32 = 24.0;
 const BUTTON_WIDTH: f32 = 62.0;
 
 /// The size of the floating window: long enough for the cards and the menu.
-fn float_size(config: &Config, reading: &Reading) -> (u32, u32) {
+fn float_size(config: &Config, reading: &Reading, playing: Option<&Playing>) -> (u32, u32) {
     let vertical = config.edge.is_vertical();
     let inside = config.thickness.saturating_sub(8) as f32;
-    let cards: f32 = cards::panels(reading, config)
+    let cards: f32 = cards::panels(reading, config, playing)
         .iter()
         .map(|panel| panel.size(inside, vertical))
         .map(|(width, height)| GAP + if vertical { height } else { width })
@@ -382,6 +447,7 @@ fn float_size(config: &Config, reading: &Reading) -> (u32, u32) {
 fn card_label(card: Card) -> &'static str {
     match card {
         Card::Clock => "Clock",
+        Card::Media => "Music",
         Card::Cpu => "CPU",
         Card::Gpu => "GPU",
         Card::Ram => "RAM",

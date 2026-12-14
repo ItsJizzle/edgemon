@@ -4,6 +4,8 @@
 mod app;
 #[cfg(target_os = "linux")]
 mod cards;
+#[cfg(target_os = "linux")]
+mod media;
 
 #[cfg(target_os = "linux")]
 fn main() -> Result<(), iced_exwlshell::Error> {

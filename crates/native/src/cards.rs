@@ -5,11 +5,15 @@
 use std::f32::consts::PI;
 
 use edgemon_core::config::{Card, Config, Dial};
+use edgemon_core::media::{Control, Playing};
 use edgemon_core::sensors::{Disk, LocalTime, Memory, Processor, Reading};
 use edgemon_core::theme::{Rgb, Theme as ThemeFile};
 use iced::widget::canvas;
+use iced::widget::image::Handle;
 use iced::widget::text::Alignment as Align;
-use iced::{alignment, mouse, Color, Font, Point, Radians, Rectangle, Renderer, Size, Theme};
+use iced::{alignment, mouse, Color, Element, Font, Length, Point, Radians, Rectangle, Renderer, Size, Theme};
+
+use crate::media::{self, Song};
 
 /// A theme file turned into what drawing needs.
 #[derive(Debug, Clone)]
@@ -81,15 +85,15 @@ const START: f32 = 0.75 * PI;
 const SWEEP: f32 = 1.5 * PI;
 /// Short arcs of slightly different colour make up the gradient.
 const STEPS: usize = 24;
-const LINE: f32 = 14.0;
+pub const LINE: f32 = 14.0;
 /// Space between a card's edge and what is in it.
-const PAD: f32 = 3.0;
+pub const PAD: f32 = 3.0;
 /// Width of one column of a list in a top or bottom strip.
 const COLUMN: f32 = 112.0;
 /// Gap between cards.
 pub const GAP: f32 = 4.0;
 /// Width of one letter as a share of the text size; fixed-width fonts are widest.
-const LETTER: f32 = 0.62;
+pub const LETTER: f32 = 0.62;
 
 enum Body {
     Gauge {
@@ -105,6 +109,8 @@ enum Body {
         time: String,
         date: String,
     },
+    /// Drawn by `media.rs`, which needs clickable buttons.
+    Media(Option<Song>),
 }
 
 pub struct Panel {
@@ -115,7 +121,7 @@ pub struct Panel {
 /// The cards this machine has sensors for.
 pub fn available(card: Card, reading: &Reading) -> bool {
     match card {
-        Card::Cpu | Card::Processes => true,
+        Card::Cpu | Card::Processes | Card::Media => true,
         Card::Clock => reading.time.is_some(),
         Card::Gpu => reading.gpu.is_some(),
         Card::Ram => reading.ram.is_some(),
@@ -128,11 +134,15 @@ pub fn available(card: Card, reading: &Reading) -> bool {
 }
 
 /// The cards to draw, in the chosen order.
-pub fn panels(reading: &Reading, config: &Config) -> Vec<Panel> {
+pub fn panels(reading: &Reading, config: &Config, playing: Option<&Playing>) -> Vec<Panel> {
     let mut panels = Vec::new();
     for card in &config.cards {
         match card {
             Card::Clock => panels.extend(reading.time.map(clock_face)),
+            Card::Media => panels.push(Panel {
+                name: "Music".into(),
+                body: Body::Media(playing.map(Song::new)),
+            }),
             Card::Cpu => panels.push(processor("CPU", &reading.cpu, config.cpu_dial)),
             Card::Gpu => panels
                 .extend(reading.gpu.as_ref().map(|gpu| processor("GPU", gpu, config.gpu_dial))),
@@ -183,6 +193,7 @@ impl Panel {
     pub fn size(&self, inside: f32, vertical: bool) -> (f32, f32) {
         let room = inside - 2.0 * PAD;
         let (width, height) = match &self.body {
+            Body::Media(song) => media::size(song.as_ref(), room, vertical),
             Body::Gauge { lines, .. } if vertical => (room, room + lines.len() as f32 * LINE),
             Body::Gauge { .. } => (room + 72.0, room),
             Body::Clock { .. } if vertical => (room, 2.0 * LINE + 10.0),
@@ -322,6 +333,26 @@ fn fitted(content: &str, width: f32, wanted: f32) -> f32 {
     wanted.min(width / (letters * LETTER))
 }
 
+/// One card as a widget, at `scale` of its full size.
+pub fn view<'a, M: Clone + 'a>(
+    panel: Panel,
+    scale: f32,
+    style: &'a Style,
+    art: Option<&Handle>,
+    inside: f32,
+    vertical: bool,
+    on_press: impl Fn(Control) -> M,
+) -> Element<'a, M> {
+    let (width, height) = panel.size(inside, vertical);
+    if let Body::Media(song) = &panel.body {
+        return media::view(song.as_ref(), art, style, scale, (width, height), vertical, on_press);
+    }
+    canvas(Drawn { panel, scale, style })
+        .width(Length::Fixed(width * scale))
+        .height(Length::Fixed(height * scale))
+        .into()
+}
+
 /// A panel drawn in a theme at `scale` of its full size.
 pub struct Drawn<'a> {
     pub panel: Panel,
@@ -450,6 +481,7 @@ impl<Message> canvas::Program<Message> for Drawn<'_> {
         let height = (bounds.height - 2.0 * pad).max(1.0);
         let mut pen = Pen { frame: &mut frame, style, origin: Point::new(pad, pad) };
         match &self.panel.body {
+            Body::Media(_) => {}
             Body::Gauge { fill, value, lines } => {
                 // The gauge is square: at the top of a tall card, at the left of a wide one.
                 let tall = height > width + 1.0 || lines.is_empty();
@@ -528,27 +560,27 @@ mod tests {
         let reading = Mock::default().read(true);
         let mut config = Config::default();
         assert_eq!(
-            names(&panels(&reading, &config)),
+            names(&panels(&reading, &config, None)),
             [
-                "Clock", "CPU", "GPU", "RAM", "VRAM", "Disk", "Net Mb/s", "Fans RPM", "Uptime",
+                "Clock", "Music", "CPU", "GPU", "RAM", "VRAM", "Disk", "Net Mb/s", "Fans RPM", "Uptime",
                 "Top CPU"
             ]
         );
         config.cards = vec![Card::Network, Card::Cpu];
-        assert_eq!(names(&panels(&reading, &config)), ["Net Mb/s", "CPU"]);
+        assert_eq!(names(&panels(&reading, &config, None)), ["Net Mb/s", "CPU"]);
     }
 
     #[test]
     fn leaves_out_sensors_that_do_not_exist() {
         let empty = Reading::default();
-        assert_eq!(names(&panels(&empty, &Config::default())), ["CPU", "Top CPU"]);
+        assert_eq!(names(&panels(&empty, &Config::default(), None)), ["Music", "CPU", "Top CPU"]);
         assert!(!available(Card::Fans, &empty));
     }
 
     #[test]
     fn everything_fits_however_little_room_there_is() {
         let reading = Mock::default().read(true);
-        let all = panels(&reading, &Config::default());
+        let all = panels(&reading, &Config::default(), Some(&edgemon_core::media::mock()));
         for inside in [64.0, 88.0, 132.0] {
             for vertical in [true, false] {
                 let lengths: Vec<f32> = all
@@ -604,21 +636,18 @@ mod tests {
             reading.fans.push(edgemon_core::sensors::Fan { name: format!("Fan {n}"), rpm: 1450 });
         }
         let styles: Vec<Style> = edgemon_core::theme::all().iter().map(Style::new).collect();
+        let song = edgemon_core::media::mock();
+        let art = song.art.as_ref().map(|a| Handle::from_rgba(a.width, a.height, a.pixels.to_vec()));
         for vertical in [true, false] {
             for inside in [64.0, 88.0, 132.0] {
                 let mut strips = Vec::new();
                 for style in &styles {
                     let mut config = Config::default();
                     if !vertical {
-                        config.cards.truncate(9);
+                        config.cards.truncate(10);
                     }
-                    let drawn = panels(&reading, &config).into_iter().map(|panel| {
-                        let (width, height) = panel.size(inside, vertical);
-                        iced::Element::<()>::from(
-                            canvas(Drawn { panel, scale: 1.0, style })
-                                .width(width)
-                                .height(height),
-                        )
+                    let drawn = panels(&reading, &config, Some(&song)).into_iter().map(|panel| {
+                        view(panel, 1.0, style, art.as_ref(), inside, vertical, |_| ())
                     });
                     let background = style.background;
                     let strip: iced::Element<()> = if vertical {
@@ -648,6 +677,34 @@ mod tests {
                 let shot = screen.snapshot(&Theme::Dark).expect("drawing");
                 assert!(shot.matches_image(file).expect("saving"));
             }
+        }
+    }
+
+    /// The media card with nothing playing, and playing without a picture.
+    #[test]
+    fn media_snapshots() {
+        let Some(folder) = std::env::var_os("EDGEMON_SNAPSHOTS") else {
+            return;
+        };
+        let style = Style::new(&edgemon_core::theme::all()[0]);
+        let config = Config { cards: vec![Card::Media], ..Config::default() };
+        let song = edgemon_core::media::mock();
+        let states = [None, Some(&song)];
+        for vertical in [true, false] {
+            let cards = [64.0, 88.0, 132.0].into_iter().flat_map(|inside| {
+                states.map(|playing| {
+                    let panel = panels(&Reading::default(), &config, playing).remove(0);
+                    view::<()>(panel, 1.0, &style, None, inside, vertical, |_| ())
+                })
+            });
+            let page: Element<()> =
+                iced::widget::Row::with_children(cards).spacing(10).padding(6).into();
+            let way = if vertical { "side" } else { "top" };
+            let file = std::path::Path::new(&folder).join(format!("media-{way}.png"));
+            let mut screen =
+                iced_test::Simulator::with_size(iced::Settings::default(), Size::new(900.0, 220.0), page);
+            let shot = screen.snapshot(&Theme::Dark).expect("drawing");
+            assert!(shot.matches_image(file).expect("saving"));
         }
     }
 

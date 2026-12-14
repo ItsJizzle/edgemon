@@ -15,7 +15,7 @@ jobs:
       - name: Install tools
         run: >
           dnf install -y git tar gzip python3 gcc rust cargo pkgconf-pkg-config
-          wayland-devel libxkbcommon-devel
+          wayland-devel libxkbcommon-devel dbus-daemon
       - uses: actions/checkout@v7
       - name: Test the measuring script
         run: python3 scripts/test_measure.py

@@ -181,7 +181,7 @@ mod tests {
         c.apply(Command::ToggleCard(Card::Gpu), &[]);
         assert_eq!(c.config.cards.last(), Some(&Card::Gpu));
         c.apply(Command::CardUp(Card::Ram), &[]);
-        assert_eq!(c.config.cards[..3], [Card::Clock, Card::Ram, Card::Cpu]);
+        assert_eq!(c.config.cards[..4], [Card::Clock, Card::Media, Card::Ram, Card::Cpu]);
         c.apply(Command::CardUp(Card::Ram), &[]);
         c.apply(Command::CardUp(Card::Ram), &[]);
         assert_eq!(c.config.cards[0], Card::Ram);

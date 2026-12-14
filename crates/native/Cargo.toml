@@ -11,7 +11,7 @@ edgemon-core = { path = "../core" }
 # Default features stay off so nothing drags in a second D-Bus runtime.
 [target.'cfg(target_os = "linux")'.dependencies]
 futures = "0.3"
-iced = { version = "0.14", default-features = false, features = ["tiny-skia", "canvas", "smol", "wayland"] }
+iced = { version = "0.14", default-features = false, features = ["tiny-skia", "canvas", "image-without-codecs", "smol", "wayland"] }
 iced_exwlshell = { version = "0.21.4", default-features = false, features = ["macros"] }
 iced_wayland_subscriber = "0.21.4"
 

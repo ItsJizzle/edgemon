@@ -6,6 +6,9 @@ pub mod controller;
 #[cfg(target_os = "linux")]
 pub mod hotkey;
 pub mod ipc;
+pub mod media;
+#[cfg(target_os = "linux")]
+pub mod mpris;
 #[cfg(target_os = "linux")]
 mod linux;
 pub mod sensors;
@@ -33,8 +36,8 @@ Options (with EdgeMon already running, these control it):
   --screen        next monitor
   --cpu-dial      CPU dial: temperature or load
   --gpu-dial      GPU dial: temperature or load
-  --card NAME     show or hide a card: clock, cpu, gpu, ram, vram, disk,
-                  network, fans, uptime or processes
+  --card NAME     show or hide a card: clock, media, cpu, gpu, ram, vram,
+                  disk, network, fans, uptime or processes
   --theme         next theme
   --card-up NAME  move a card one place earlier
   --quit
@@ -97,6 +100,8 @@ fn print_sensors() {
     source.read(true);
     std::thread::sleep(std::time::Duration::from_secs(1));
     println!("{:#?}", source.read(true));
+    #[cfg(target_os = "linux")]
+    println!("Playing: {:#?}", mpris::read_once());
 }
 
 /// Start listening for `--toggle` and friends, and for the global hotkey.

@@ -1,6 +1,6 @@
 # EdgeMon
 
-A slim, edge-docked system monitor. So far: live sensor cards you can choose and reorder, a clock and six themes, for Linux (KDE).
+A slim, edge-docked system monitor. So far: live sensor cards you can choose and reorder, a clock, a music card and six themes, for Linux (KDE).
 
 ## First time on Bazzite
 
@@ -60,6 +60,9 @@ cd ~/projects/edgemon && ./scripts/run.sh native
 | Every card on, largest **Size** | Cards shrink if needed; none is cut off |
 | Start | A clock card with the time and date |
 | Menu > the theme's name (starts as **Neon**) | Next theme: Neon, Cyberpunk, Phosphor, Dracula, Amber VFD, Mono |
+| Menu > **Cards** > **Music** (only if it is greyed out), then **Back** | A music card under the clock, or at the end if you have saved settings. With no player open it says "Nothing playing" |
+| Play something in a browser, then in a music app | Title, artist and a picture where the player provides one. Spotify's cover art is downloaded from its picture server (`i.scdn.co`), the only place EdgeMon ever connects to |
+| The three buttons on the music card | Previous, play or pause, next. A faded button is one the player does not offer |
 | Compare with KDE System Monitor | Numbers close to each other |
 | **Menu** | The buttons replace the cards; **Back** returns |
 | CPU and GPU dials | Temperature in the middle, load on the first line below |
