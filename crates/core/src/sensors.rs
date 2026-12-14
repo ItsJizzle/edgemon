@@ -27,17 +27,76 @@ impl Memory {
     }
 }
 
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Disk {
+    pub used: u64,
+    /// Space still free for ordinary programs.
+    pub free: u64,
+    pub total: u64,
+    pub temp_c: Option<f32>,
+}
+
+impl Disk {
+    /// Share full, worked out the way `df` does it.
+    pub fn percent(&self) -> f32 {
+        if self.used + self.free == 0 {
+            return 0.0;
+        }
+        100.0 * self.used as f32 / (self.used + self.free) as f32
+    }
+}
+
+/// Bytes a second, all wired and wireless adapters together.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct Network {
+    pub down: f64,
+    pub up: f64,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Fan {
+    pub name: String,
+    pub rpm: u32,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Process {
+    pub name: String,
+    /// Share of the whole processor, 0 to 100.
+    pub cpu: f32,
+}
+
+/// The time on the wall, for the clock card.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct LocalTime {
+    pub hour: u8,
+    pub minute: u8,
+    /// 0 is Sunday.
+    pub weekday: u8,
+    pub day: u8,
+    /// 1 to 12.
+    pub month: u8,
+}
+
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct Reading {
+    pub time: Option<LocalTime>,
     pub cpu: Processor,
     pub ram: Option<Memory>,
     pub gpu: Option<Processor>,
     pub vram: Option<Memory>,
+    pub disks: Vec<Disk>,
+    pub network: Option<Network>,
+    pub fans: Vec<Fan>,
+    pub uptime_secs: Option<u64>,
+    /// Busiest first. Only read when asked for.
+    pub processes: Vec<Process>,
 }
 
 pub trait Sensors: Send {
-    /// Load and power are averages since the previous call.
-    fn read(&mut self) -> Reading;
+    /// Load, power, network and process use are averages since the previous
+    /// call. Listing processes costs more, so it is only done when wanted.
+    fn read(&mut self, processes: bool) -> Reading;
 }
 
 /// A slow wave, for previewing without real readings.
@@ -47,7 +106,7 @@ pub struct Mock {
 }
 
 impl Sensors for Mock {
-    fn read(&mut self) -> Reading {
+    fn read(&mut self, processes: bool) -> Reading {
         self.step += 0.35;
         let wave = |offset: f32| 0.5 + 0.45 * (self.step + offset).sin();
         let processor = |share: f32| Processor {
@@ -63,6 +122,7 @@ impl Sensors for Mock {
             temp_c: None,
         };
         Reading {
+            time: Some(LocalTime { hour: 14, minute: 5, weekday: 1, day: 14, month: 12 }),
             cpu: processor(wave(0.0)),
             ram: Some(memory(wave(1.5), 32)),
             gpu: Some(processor(wave(3.0))),
@@ -71,6 +131,22 @@ impl Sensors for Mock {
                 temp_c: Some(62.0),
                 ..memory(wave(4.5), 16)
             }),
+            disks: vec![Disk {
+                used: 400 << 30,
+                free: 1500 << 30,
+                total: 1900 << 30,
+                temp_c: Some(40.0),
+            }],
+            network: Some(Network { down: 2e6 * wave(0.5) as f64, up: 1e6 * wave(2.0) as f64 }),
+            fans: vec![Fan { name: "GPU".into(), rpm: (1500.0 * wave(3.0)) as u32 }],
+            uptime_secs: Some(90_061),
+            processes: if processes {
+                [("game", 40.0), ("obs", 12.0), ("firefox", 3.0)]
+                    .map(|(name, cpu)| Process { name: name.into(), cpu })
+                    .to_vec()
+            } else {
+                Vec::new()
+            },
         }
     }
 }
@@ -79,7 +155,7 @@ pub fn source(mock: bool) -> Box<dyn Sensors> {
     #[cfg(target_os = "linux")]
     if !mock {
         let mut real = crate::linux::Linux::new("/");
-        real.read(); // first call only sets the starting point
+        real.read(true); // first call only sets the starting point
         return Box::new(real);
     }
     let _ = mock;

@@ -1,6 +1,6 @@
 # EdgeMon
 
-A slim, edge-docked system monitor. So far: live CPU, GPU, RAM and video memory cards, for Linux (KDE).
+A slim, edge-docked system monitor. So far: live sensor cards you can choose and reorder, a clock and six themes, for Linux (KDE).
 
 ## First time on Bazzite
 
@@ -54,7 +54,12 @@ cd ~/projects/edgemon && ./scripts/run.sh native
 
 | Try | You should see |
 |---|---|
-| Start | A black strip with CPU, GPU, RAM and VRAM gauges updating every second |
+| Start | A black strip with CPU, GPU, RAM, VRAM and Disk gauges, then network, fans, uptime and top processes |
+| Menu > **Cards**, click a name | That card is hidden or shown again |
+| Menu > **Cards**, click an arrow | That card moves one place earlier |
+| Every card on, largest **Size** | Cards shrink if needed; none is cut off |
+| Start | A clock card with the time and date |
+| Menu > the theme's name (starts as **Neon**) | Next theme: Neon, Cyberpunk, Phosphor, Dracula, Amber VFD, Mono |
 | Compare with KDE System Monitor | Numbers close to each other |
 | **Menu** | The buttons replace the cards; **Back** returns |
 | CPU and GPU dials | Temperature in the middle, load on the first line below |
@@ -78,6 +83,10 @@ To print the readings in the terminal without opening the strip:
 ```bash
 cd ~/projects/edgemon && ./scripts/run.sh native --sensors
 ```
+
+## Your own themes
+
+Copy a file from the `themes` folder into `~/.config/edgemon/themes/`, rename it, change its colours and restart EdgeMon. It joins the theme button's list.
 
 ## Measure
 

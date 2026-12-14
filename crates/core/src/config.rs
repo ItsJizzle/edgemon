@@ -2,21 +2,8 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-/// Length of the ten menu buttons side by side.
-const MENU_ROW: u32 = 10 * 66 + 8;
 /// Thickness presets, in screen points.
 pub const THICKNESS: [u32; 3] = [72, 96, 140];
-
-/// (width, height) of one sensor card in a strip with `inside` points to spare
-/// across it. A side strip puts the text under the gauge, a top or bottom strip
-/// puts it beside the gauge.
-pub fn card_size(inside: u32, vertical: bool) -> (u32, u32) {
-    if vertical {
-        (inside, inside + 3 * 14)
-    } else {
-        (inside + 72, inside)
-    }
-}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -63,6 +50,56 @@ impl Edge {
     }
 }
 
+/// A card that can be put on the strip.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Card {
+    Clock,
+    Cpu,
+    Gpu,
+    Ram,
+    Vram,
+    Disk,
+    Network,
+    Fans,
+    Uptime,
+    Processes,
+}
+
+impl Card {
+    pub const ALL: [Card; 10] = [
+        Self::Clock,
+        Self::Cpu,
+        Self::Gpu,
+        Self::Ram,
+        Self::Vram,
+        Self::Disk,
+        Self::Network,
+        Self::Fans,
+        Self::Uptime,
+        Self::Processes,
+    ];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Clock => "clock",
+            Self::Cpu => "cpu",
+            Self::Gpu => "gpu",
+            Self::Ram => "ram",
+            Self::Vram => "vram",
+            Self::Disk => "disk",
+            Self::Network => "network",
+            Self::Fans => "fans",
+            Self::Uptime => "uptime",
+            Self::Processes => "processes",
+        }
+    }
+
+    pub fn parse(text: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|card| card.name() == text)
+    }
+}
+
 /// What a dial shows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -101,6 +138,10 @@ pub struct Config {
     pub monitor: Option<String>,
     pub cpu_dial: Dial,
     pub gpu_dial: Dial,
+    /// The cards on the strip, in order.
+    pub cards: Vec<Card>,
+    /// Theme file name, without `.json`.
+    pub theme: String,
 }
 
 impl Default for Config {
@@ -113,6 +154,8 @@ impl Default for Config {
             monitor: None,
             cpu_dial: Dial::default(),
             gpu_dial: Dial::default(),
+            cards: Card::ALL.to_vec(),
+            theme: "neon".into(),
         }
     }
 }
@@ -143,16 +186,4 @@ impl Config {
         std::fs::write(path, serde_json::to_string_pretty(self)?)
     }
 
-    /// (width, height) of the floating window.
-    pub fn float_size(&self) -> (u32, u32) {
-        let inside = self.thickness.saturating_sub(8);
-        // Four cards plus room for the Menu button.
-        if self.edge.is_vertical() {
-            let (_, card) = card_size(inside, true);
-            (self.thickness, 4 * (card + 4) + 40)
-        } else {
-            let (card, _) = card_size(inside, false);
-            ((4 * (card + 4) + 80).max(MENU_ROW), self.thickness)
-        }
-    }
 }

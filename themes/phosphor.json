@@ -1,0 +1,19 @@
+{
+  "name": "Phosphor",
+  "background": "#010801",
+  "panel": "#031204",
+  "border": "#0f4a17",
+  "text": "#7dff8a",
+  "dim": "#3fbf52",
+  "track": "#0c2e10",
+  "arc_from": "#2bd94a",
+  "arc_to": "#7dff8a",
+  "button": "#06200a",
+  "button_hover": "#0f4a17",
+  "glow": 0.3,
+  "corner": 3,
+  "arc_width": 0.9,
+  "segments": 0,
+  "round_ends": false,
+  "font": "Hack"
+}

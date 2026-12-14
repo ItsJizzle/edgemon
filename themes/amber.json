@@ -1,0 +1,19 @@
+{
+  "name": "Amber VFD",
+  "background": "#0b0600",
+  "panel": "#140c02",
+  "border": "#4a2e05",
+  "text": "#ffb000",
+  "dim": "#c98600",
+  "track": "#33200a",
+  "arc_from": "#ff9d00",
+  "arc_to": "#ffc233",
+  "button": "#1f1303",
+  "button_hover": "#4a2e05",
+  "glow": 0.22,
+  "corner": 2,
+  "arc_width": 1.2,
+  "segments": 27,
+  "round_ends": false,
+  "font": "Noto Sans Mono"
+}

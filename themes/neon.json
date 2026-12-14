@@ -1,0 +1,19 @@
+{
+  "name": "Neon",
+  "background": "#000000",
+  "panel": "#0d0716",
+  "border": "#3a1d57",
+  "text": "#f5e9ff",
+  "dim": "#b99cd6",
+  "track": "#2a173f",
+  "arc_from": "#a855f7",
+  "arc_to": "#ec4899",
+  "button": "#170d24",
+  "button_hover": "#3b1f5c",
+  "glow": 0.25,
+  "corner": 8,
+  "arc_width": 1.0,
+  "segments": 0,
+  "round_ends": true,
+  "font": ""
+}

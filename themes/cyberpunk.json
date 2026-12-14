@@ -1,0 +1,19 @@
+{
+  "name": "Cyberpunk",
+  "background": "#0a0a12",
+  "panel": "#12121f",
+  "border": "#f3e600",
+  "text": "#e8fbff",
+  "dim": "#00e5ff",
+  "track": "#2a2a3d",
+  "arc_from": "#00e5ff",
+  "arc_to": "#f3e600",
+  "button": "#1a1a2b",
+  "button_hover": "#3a3a12",
+  "glow": 0.18,
+  "corner": 0,
+  "arc_width": 1.1,
+  "segments": 0,
+  "round_ends": false,
+  "font": "Fira Code"
+}

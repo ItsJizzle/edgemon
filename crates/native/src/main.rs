@@ -3,7 +3,7 @@
 #[cfg(target_os = "linux")]
 mod app;
 #[cfg(target_os = "linux")]
-mod gauge;
+mod cards;
 
 #[cfg(target_os = "linux")]
 fn main() -> Result<(), iced_exwlshell::Error> {

@@ -1,4 +1,4 @@
-use crate::config::Edge;
+use crate::config::{Card, Edge};
 
 /// Everything that can change the strip, whether it comes from a button, the
 /// command line or the hotkey.
@@ -16,11 +16,16 @@ pub enum Command {
     /// Swap what a dial shows, temperature or load.
     CpuDial,
     GpuDial,
+    /// Show or hide a card.
+    ToggleCard(Card),
+    /// Move a card one place earlier.
+    CardUp(Card),
+    NextTheme,
     Quit,
 }
 
 impl Command {
-    /// `name` is the word without dashes; `value` is only used by `dock`.
+    /// `name` is the word without dashes; `value` is used by `dock`, `card` and `card-up`.
     pub fn parse(name: &str, value: Option<&str>) -> Option<Self> {
         Some(match name {
             "toggle" => Self::Toggle,
@@ -34,6 +39,9 @@ impl Command {
             "screen" => Self::NextScreen,
             "cpu-dial" => Self::CpuDial,
             "gpu-dial" => Self::GpuDial,
+            "card" => Self::ToggleCard(Card::parse(value?)?),
+            "card-up" => Self::CardUp(Card::parse(value?)?),
+            "theme" => Self::NextTheme,
             "quit" => Self::Quit,
             _ => return None,
         })
@@ -52,6 +60,9 @@ impl Command {
             Self::NextScreen => "screen".into(),
             Self::CpuDial => "cpu-dial".into(),
             Self::GpuDial => "gpu-dial".into(),
+            Self::ToggleCard(card) => format!("card {}", card.name()),
+            Self::CardUp(card) => format!("card-up {}", card.name()),
+            Self::NextTheme => "theme".into(),
             Self::Quit => "quit".into(),
         }
     }
@@ -80,6 +91,9 @@ mod tests {
             Command::NextScreen,
             Command::CpuDial,
             Command::GpuDial,
+            Command::ToggleCard(Card::Vram),
+            Command::CardUp(Card::Processes),
+            Command::NextTheme,
             Command::Quit,
         ];
         for command in all {

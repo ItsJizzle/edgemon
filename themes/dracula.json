@@ -1,0 +1,19 @@
+{
+  "name": "Dracula",
+  "background": "#282a36",
+  "panel": "#21222c",
+  "border": "#44475a",
+  "text": "#f8f8f2",
+  "dim": "#8be9fd",
+  "track": "#44475a",
+  "arc_from": "#bd93f9",
+  "arc_to": "#ff79c6",
+  "button": "#44475a",
+  "button_hover": "#6272a4",
+  "glow": 0.0,
+  "corner": 10,
+  "arc_width": 1.0,
+  "segments": 0,
+  "round_ends": true,
+  "font": ""
+}

@@ -3,11 +3,19 @@
 //! CPU power comes from the zenergy driver (Bazzite has it). The kernel's other
 //! counter, RAPL, is readable by root only, so it is not used.
 
+use std::collections::{HashMap, HashSet};
+use std::ffi::CString;
 use std::fs;
+use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
-use crate::sensors::{Memory, Processor, Reading, Sensors};
+use crate::sensors::{Disk, Fan, LocalTime, Memory, Network, Process, Processor, Reading, Sensors};
+
+/// Disks and processes change slowly, so they are read every few calls.
+const DISK_EVERY: u32 = 10;
+const PROCESS_EVERY: u32 = 3;
+const TOP: usize = 4;
 
 pub struct Linux {
     root: PathBuf,
@@ -18,6 +26,18 @@ pub struct Linux {
     cpu_hwmon: Option<PathBuf>,
     /// Device folder of the graphics card with the most memory.
     gpu: Option<PathBuf>,
+    hwmons: Vec<PathBuf>,
+    /// Motherboard fan inputs that have been seen turning.
+    spun: HashSet<PathBuf>,
+    disks: Vec<Disk>,
+    disk_wait: u32,
+    /// Bytes received and sent at the last call.
+    network: Option<(u64, u64, Instant)>,
+    /// Ticks used by each process, and by the whole processor, at the last list.
+    process_ticks: HashMap<u32, u64>,
+    process_total: u64,
+    processes: Vec<Process>,
+    process_wait: u32,
 }
 
 fn text(path: &Path) -> Option<String> {
@@ -66,7 +86,143 @@ impl Linux {
             })
             .max_by_key(|(total, _)| *total)
             .map(|(_, device)| device);
-        Self { root, busy_total: (0, 0), energy_file, energy: None, cpu_hwmon, gpu }
+        Self {
+            root,
+            busy_total: (0, 0),
+            energy_file,
+            energy: None,
+            cpu_hwmon,
+            gpu,
+            hwmons,
+            spun: HashSet::new(),
+            disks: Vec::new(),
+            disk_wait: 0,
+            network: None,
+            process_ticks: HashMap::new(),
+            process_total: 0,
+            processes: Vec::new(),
+            process_wait: 0,
+        }
+    }
+
+    fn disks(&self) -> Vec<Disk> {
+        let mounts = text(&self.root.join("proc/mounts")).unwrap_or_default();
+        disk_mounts(&mounts)
+            .into_iter()
+            .filter_map(|(device, target)| {
+                let (total, unused, free) = space(&self.root.join(target.trim_start_matches('/')))?;
+                Some(Disk {
+                    used: total.saturating_sub(unused),
+                    free,
+                    total,
+                    temp_c: self.disk_temp(&device),
+                })
+            })
+            .collect()
+    }
+
+    /// NVMe drives report a temperature: `nvme0` covers `/dev/nvme0n1p3`.
+    fn disk_temp(&self, device: &str) -> Option<f32> {
+        self.hwmons.iter().find_map(|dir| {
+            if text(&dir.join("name"))? != "nvme" {
+                return None;
+            }
+            let controller = fs::canonicalize(dir.join("device")).ok()?;
+            let controller = controller.file_name()?.to_str()?;
+            device
+                .strip_prefix("/dev/")?
+                .starts_with(&format!("{controller}n"))
+                .then_some(())?;
+            Some(number(&dir.join("temp1_input"))? as f32 / 1000.0)
+        })
+    }
+
+    fn network(&mut self) -> Option<Network> {
+        // Only real adapters, so VPN traffic is not counted twice.
+        let adapters: Vec<PathBuf> = entries(&self.root.join("sys/class/net"))
+            .into_iter()
+            .filter(|dir| dir.join("device").exists())
+            .collect();
+        if adapters.is_empty() {
+            return None;
+        }
+        let total = |file: &str| -> u64 {
+            adapters.iter().filter_map(|dir| number(&dir.join("statistics").join(file))).sum()
+        };
+        let (down, up, at) = (total("rx_bytes"), total("tx_bytes"), Instant::now());
+        let Some((old_down, old_up, then)) = self.network.replace((down, up, at)) else {
+            return Some(Network::default());
+        };
+        let seconds = at.duration_since(then).as_secs_f64().max(0.001);
+        Some(Network {
+            down: down.saturating_sub(old_down) as f64 / seconds,
+            up: up.saturating_sub(old_up) as f64 / seconds,
+        })
+    }
+
+    /// A motherboard header with nothing plugged in reads 0 for ever, so it is
+    /// left out until it turns. One that stops later stays, showing 0.
+    fn fans(&mut self) -> Vec<Fan> {
+        let mut fans = Vec::new();
+        for dir in &self.hwmons {
+            let gpu = text(&dir.join("name")).as_deref() == Some("amdgpu");
+            for n in 1..=16 {
+                let input = dir.join(format!("fan{n}_input"));
+                let Some(rpm) = number(&input) else {
+                    continue;
+                };
+                if rpm > 0 {
+                    self.spun.insert(input.clone());
+                } else if !gpu && !self.spun.contains(&input) {
+                    continue;
+                }
+                let name = if gpu {
+                    "GPU".to_string()
+                } else {
+                    text(&dir.join(format!("fan{n}_label"))).unwrap_or_else(|| format!("Fan {n}"))
+                };
+                fans.push(Fan { name, rpm: rpm as u32 });
+            }
+        }
+        fans
+    }
+
+    fn list_processes(&mut self) {
+        let Some((_, total)) =
+            text(&self.root.join("proc/stat")).and_then(|t| parse_proc_stat(&t))
+        else {
+            return;
+        };
+        let span = total.saturating_sub(self.process_total);
+        let first = self.process_total == 0;
+        self.process_total = total;
+
+        let mut ticks = HashMap::new();
+        // Programs such as browsers run as many processes; add them up by name.
+        let mut busy: HashMap<String, f32> = HashMap::new();
+        for dir in entries(&self.root.join("proc")) {
+            let Some(pid) = dir.file_name().and_then(|n| n.to_str()?.parse::<u32>().ok()) else {
+                continue;
+            };
+            let Some((name, used)) =
+                text(&dir.join("stat")).and_then(|t| parse_process_stat(&t))
+            else {
+                continue;
+            };
+            ticks.insert(pid, used);
+            if let Some(before) = self.process_ticks.get(&pid) {
+                let spent = used.saturating_sub(*before);
+                if spent > 0 && span > 0 && !first {
+                    *busy.entry(name).or_default() += 100.0 * spent as f32 / span as f32;
+                }
+            }
+        }
+        self.process_ticks = ticks;
+        let mut busy: Vec<Process> =
+            busy.into_iter().map(|(name, cpu)| Process { name, cpu }).collect();
+        busy.sort_by(|a, b| b.cpu.total_cmp(&a.cpu).then_with(|| a.name.cmp(&b.name)));
+        busy.truncate(TOP);
+        self.processes = busy;
     }
 
     fn load(&mut self) -> f32 {
@@ -152,7 +308,7 @@ impl Linux {
 }
 
 impl Sensors for Linux {
-    fn read(&mut self) -> Reading {
+    fn read(&mut self, processes: bool) -> Reading {
         let cpu = Processor {
             load: self.load(),
             clock_mhz: self.cpu_clock(),
@@ -160,8 +316,110 @@ impl Sensors for Linux {
             power_w: self.cpu_power(),
         };
         let (gpu, vram) = self.graphics();
-        Reading { cpu, ram: self.ram(), gpu, vram }
+        if self.disk_wait == 0 {
+            self.disks = self.disks();
+            self.disk_wait = DISK_EVERY;
+        }
+        self.disk_wait -= 1;
+        if !processes {
+            // Start afresh next time rather than averaging over the gap.
+            self.process_ticks.clear();
+            self.process_total = 0;
+            self.processes.clear();
+            self.process_wait = 0;
+        } else {
+            if self.process_wait == 0 {
+                self.list_processes();
+                // The first list only sets the starting point.
+                self.process_wait = if self.processes.is_empty() { 1 } else { PROCESS_EVERY };
+            }
+            self.process_wait -= 1;
+        }
+        Reading {
+            time: local_time(),
+            cpu,
+            ram: self.ram(),
+            gpu,
+            vram,
+            disks: self.disks.clone(),
+            network: self.network(),
+            fans: self.fans(),
+            uptime_secs: text(&self.root.join("proc/uptime"))
+                .and_then(|t| t.split_whitespace().next()?.parse::<f64>().ok())
+                .map(|seconds| seconds as u64),
+            processes: self.processes.clone(),
+        }
     }
+}
+
+/// (device, mount point) for each drive's filesystem, one entry per device.
+fn disk_mounts(mounts: &str) -> Vec<(String, String)> {
+    let mut found: Vec<(String, String)> = Vec::new();
+    for line in mounts.lines() {
+        let mut fields = line.split_whitespace();
+        let (Some(device), Some(target), Some(kind)) = (fields.next(), fields.next(), fields.next())
+        else {
+            continue;
+        };
+        let image = matches!(kind, "squashfs" | "iso9660" | "erofs");
+        if !device.starts_with("/dev/") || device.starts_with("/dev/loop") || image {
+            continue;
+        }
+        if target.starts_with("/boot") {
+            continue;
+        }
+        let target = target.replace("\\040", " ");
+        match found.iter_mut().find(|(known, _)| known == device) {
+            Some(entry) if target.len() < entry.1.len() => entry.1 = target,
+            Some(_) => {}
+            None => found.push((device.to_string(), target)),
+        }
+    }
+    found
+}
+
+fn local_time() -> Option<LocalTime> {
+    // SAFETY: both calls only write to the values passed to them, and `parts`
+    // is only read after `localtime_r` succeeds.
+    let mut parts: libc::tm = unsafe { std::mem::zeroed() };
+    let now = unsafe { libc::time(std::ptr::null_mut()) };
+    if unsafe { libc::localtime_r(&now, &mut parts) }.is_null() {
+        return None;
+    }
+    Some(LocalTime {
+        hour: parts.tm_hour as u8,
+        minute: parts.tm_min as u8,
+        weekday: parts.tm_wday as u8,
+        day: parts.tm_mday as u8,
+        month: parts.tm_mon as u8 + 1,
+    })
+}
+
+/// (total, unused, free to ordinary programs) in bytes.
+fn space(path: &Path) -> Option<(u64, u64, u64)> {
+    let path = CString::new(path.as_os_str().as_bytes()).ok()?;
+    // SAFETY: `path` is a valid C string and `info` is only read after success.
+    let mut info: libc::statvfs = unsafe { std::mem::zeroed() };
+    if unsafe { libc::statvfs(path.as_ptr(), &mut info) } != 0 {
+        return None;
+    }
+    let block = info.f_frsize as u64;
+    Some((
+        info.f_blocks as u64 * block,
+        info.f_bfree as u64 * block,
+        info.f_bavail as u64 * block,
+    ))
+}
+
+/// (name, ticks used) from `/proc/<pid>/stat`.
+fn parse_process_stat(text: &str) -> Option<(String, u64)> {
+    // The name is in brackets and may itself contain spaces and brackets.
+    let (start, end) = (text.find('(')?, text.rfind(')')?);
+    let name = text.get(start + 1..end)?.to_string();
+    let fields: Vec<&str> = text.get(end + 1..)?.split_whitespace().collect();
+    let user: u64 = fields.get(11)?.parse().ok()?;
+    let system: u64 = fields.get(12)?.parse().ok()?;
+    Some((name, user + system))
 }
 
 /// (busy, total) from the first line of `/proc/stat`.
@@ -243,7 +501,7 @@ mod tests {
             fake.put(&format!("{big}/hwmon/hwmon5/{file}"), value);
         }
 
-        let reading = Linux::new(&fake.0).read();
+        let reading = Linux::new(&fake.0).read(true);
         assert_eq!(reading.cpu.clock_mhz, Some(4500.0));
         assert_eq!(reading.cpu.temp_c, Some(50.5));
         assert_eq!(reading.cpu.power_w, None);
@@ -271,8 +529,60 @@ mod tests {
     }
 
     #[test]
+    fn lists_each_drive_once_and_skips_boot() {
+        let mounts = "composefs / overlay ro 0 0\n\
+            /dev/nvme0n1p3 /var/home btrfs rw 0 0\n\
+            /dev/nvme0n1p3 /var btrfs rw 0 0\n\
+            /dev/nvme0n1p2 /boot ext4 rw 0 0\n\
+            /dev/loop1 /snap squashfs ro 0 0\n\
+            cloud.fs /var/home/user/CloudDrive fuse rw 0 0\n";
+        assert_eq!(disk_mounts(mounts), [("/dev/nvme0n1p3".to_string(), "/var".to_string())]);
+    }
+
+    #[test]
+    fn network_and_processes_are_rates_between_two_reads() {
+        let fake = Fake::new("rates");
+        let put = |received: &str, total: &str, used: &str| {
+            fake.put("sys/class/net/eno1/device/x", "");
+            fake.put("sys/class/net/eno1/statistics/rx_bytes", received);
+            fake.put("sys/class/net/eno1/statistics/tx_bytes", "5");
+            fake.put("sys/class/net/tailscale0/statistics/rx_bytes", "999999");
+            fake.put("proc/stat", &format!("cpu {total} 0 0 0 0 0 0 0"));
+            fake.put("proc/42/stat", &format!("42 (my (game)) S 1 1 1 0 0 0 0 0 0 0 {used} 0 0"));
+        };
+        put("100", "1000", "10");
+        let mut sensors = Linux::new(&fake.0);
+        assert_eq!(sensors.network(), Some(Network::default()));
+        fake.put("proc/43/stat", "43 (my (game)) S 1 1 1 0 0 0 0 0 0 0 0 0 0");
+        sensors.list_processes();
+        assert!(sensors.processes.is_empty());
+        put("1100", "2000", "260");
+        fake.put("proc/43/stat", "43 (my (game)) S 1 1 1 0 0 0 0 0 0 0 100 0 0");
+        let network = sensors.network().unwrap();
+        assert!(network.down > 0.0 && network.up == 0.0);
+        sensors.list_processes();
+        assert_eq!(sensors.processes, [Process { name: "my (game)".into(), cpu: 35.0 }]);
+    }
+
+    #[test]
+    fn empty_fan_headers_are_left_out_until_they_turn() {
+        let fake = Fake::new("fans");
+        let put = |file: &str, value: &str| fake.put(&format!("sys/class/hwmon/{file}"), value);
+        put("hwmon0/name", "amdgpu");
+        put("hwmon0/fan1_input", "0");
+        put("hwmon1/name", "nct6799");
+        put("hwmon1/fan1_input", "0");
+        put("hwmon1/fan2_input", "750");
+        let mut sensors = Linux::new(&fake.0);
+        let names = |fans: Vec<Fan>| fans.into_iter().map(|f| (f.name, f.rpm)).collect::<Vec<_>>();
+        assert_eq!(names(sensors.fans()), [("GPU".into(), 0), ("Fan 2".into(), 750)]);
+        put("hwmon1/fan2_input", "0");
+        assert_eq!(names(sensors.fans()), [("GPU".into(), 0), ("Fan 2".into(), 0)]);
+    }
+
+    #[test]
     fn a_machine_without_sensors_gives_none() {
-        let reading = Linux::new(Fake::new("empty").0.clone()).read();
-        assert_eq!(reading, Reading::default());
+        let reading = Linux::new(Fake::new("empty").0.clone()).read(true);
+        assert_eq!(reading, Reading { time: reading.time, ..Reading::default() });
     }
 }

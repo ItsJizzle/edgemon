@@ -9,6 +9,7 @@ pub mod ipc;
 #[cfg(target_os = "linux")]
 mod linux;
 pub mod sensors;
+pub mod theme;
 
 pub use command::Command;
 pub use config::{Config, Edge};
@@ -32,6 +33,10 @@ Options (with EdgeMon already running, these control it):
   --screen        next monitor
   --cpu-dial      CPU dial: temperature or load
   --gpu-dial      GPU dial: temperature or load
+  --card NAME     show or hide a card: clock, cpu, gpu, ram, vram, disk,
+                  network, fans, uptime or processes
+  --theme         next theme
+  --card-up NAME  move a card one place earlier
   --quit
   --mock          fake readings (only when starting)
   --sensors       print the readings once and exit";
@@ -55,7 +60,10 @@ pub fn start(variant: &str) -> Option<Launch> {
             }
             other => {
                 let name = other.trim_start_matches("--");
-                let value = if name == "dock" { args.next() } else { None };
+                let value = match name {
+                    "dock" | "card" | "card-up" => args.next(),
+                    _ => None,
+                };
                 command = Command::parse(name, value.as_deref());
                 if command.is_none() {
                     eprintln!("Unknown option: {other}\n\n{HELP}");
@@ -86,8 +94,9 @@ pub fn start(variant: &str) -> Option<Launch> {
 /// Two samples a second apart, so load and power have something to average.
 fn print_sensors() {
     let mut source = sensors::source(false);
+    source.read(true);
     std::thread::sleep(std::time::Duration::from_secs(1));
-    println!("{:#?}", source.read());
+    println!("{:#?}", source.read(true));
 }
 
 /// Start listening for `--toggle` and friends, and for the global hotkey.

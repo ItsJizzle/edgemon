@@ -21,11 +21,14 @@ pub struct Controller {
     pub config: Config,
     pub visible: bool,
     path: Option<PathBuf>,
+    /// Theme ids, in the order `NextTheme` steps through them.
+    pub themes: Vec<String>,
 }
 
 impl Controller {
     pub fn new(config: Config, path: Option<PathBuf>) -> Self {
-        Self { config, visible: true, path }
+        let themes = crate::theme::all().into_iter().map(|theme| theme.id).collect();
+        Self { config, visible: true, path, themes }
     }
 
     pub fn load(variant: &str) -> Self {
@@ -68,6 +71,29 @@ impl Controller {
             }
             Command::CpuDial => self.config.cpu_dial = self.config.cpu_dial.other(),
             Command::GpuDial => self.config.gpu_dial = self.config.gpu_dial.other(),
+            Command::ToggleCard(card) => {
+                let cards = &mut self.config.cards;
+                match cards.iter().position(|c| *c == card) {
+                    Some(index) => {
+                        cards.remove(index);
+                    }
+                    None => cards.push(card),
+                }
+            }
+            Command::CardUp(card) => {
+                let cards = &mut self.config.cards;
+                if let Some(index) = cards.iter().position(|c| *c == card).filter(|i| *i > 0) {
+                    cards.swap(index, index - 1);
+                }
+            }
+            Command::NextTheme if !self.themes.is_empty() => {
+                let next = self
+                    .themes
+                    .iter()
+                    .position(|id| *id == self.config.theme)
+                    .map_or(0, |index| (index + 1) % self.themes.len());
+                self.config.theme = self.themes[next].clone();
+            }
             _ => {}
         }
         if self.config == before {
@@ -75,8 +101,15 @@ impl Controller {
         }
         self.save();
 
-        // A dial only changes what is drawn, so the window can stay as it is.
-        if matches!(command, Command::CpuDial | Command::GpuDial) {
+        // Themes, dials and cards only change what is drawn, so the window can stay.
+        if matches!(
+            command,
+            Command::CpuDial
+                | Command::GpuDial
+                | Command::ToggleCard(_)
+                | Command::CardUp(_)
+                | Command::NextTheme
+        ) {
             return Effect::Nothing;
         }
         if self.visible {
@@ -110,7 +143,7 @@ impl Controller {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::{Dial, Edge};
+    use crate::config::{Card, Dial, Edge};
 
     fn controller() -> Controller {
         Controller::new(Config::default(), None)
@@ -138,6 +171,30 @@ mod tests {
         assert_eq!((c.config.cpu_dial, c.config.gpu_dial), (Dial::Temp, Dial::Temp));
         assert_eq!(c.apply(Command::CpuDial, &[]), Effect::Nothing);
         assert_eq!((c.config.cpu_dial, c.config.gpu_dial), (Dial::Load, Dial::Temp));
+    }
+
+    #[test]
+    fn cards_can_be_hidden_added_back_and_moved() {
+        let mut c = controller();
+        c.apply(Command::ToggleCard(Card::Gpu), &[]);
+        assert!(!c.config.cards.contains(&Card::Gpu));
+        c.apply(Command::ToggleCard(Card::Gpu), &[]);
+        assert_eq!(c.config.cards.last(), Some(&Card::Gpu));
+        c.apply(Command::CardUp(Card::Ram), &[]);
+        assert_eq!(c.config.cards[..3], [Card::Clock, Card::Ram, Card::Cpu]);
+        c.apply(Command::CardUp(Card::Ram), &[]);
+        c.apply(Command::CardUp(Card::Ram), &[]);
+        assert_eq!(c.config.cards[0], Card::Ram);
+    }
+
+    #[test]
+    fn theme_steps_round_the_list() {
+        let mut c = controller();
+        c.themes = vec!["neon".into(), "mono".into()];
+        assert_eq!(c.apply(Command::NextTheme, &[]), Effect::Nothing);
+        assert_eq!(c.config.theme, "mono");
+        c.apply(Command::NextTheme, &[]);
+        assert_eq!(c.config.theme, "neon");
     }
 
     #[test]

@@ -1,0 +1,19 @@
+{
+  "name": "Mono",
+  "background": "#000000",
+  "panel": "#000000",
+  "border": "#262626",
+  "text": "#ffffff",
+  "dim": "#8c8c8c",
+  "track": "#262626",
+  "arc_from": "#d9d9d9",
+  "arc_to": "#ffffff",
+  "button": "#141414",
+  "button_hover": "#333333",
+  "glow": 0.0,
+  "corner": 4,
+  "arc_width": 0.6,
+  "segments": 0,
+  "round_ends": true,
+  "font": ""
+}
