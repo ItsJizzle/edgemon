@@ -17,7 +17,7 @@ use futures::{Stream, StreamExt};
 use global_hotkey::hotkey::{Code, HotKey, Modifiers};
 use global_hotkey::{GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState};
 use iced::widget::{container, image, responsive};
-use iced::{window, Element, Length, Size, Subscription, Task};
+use iced::{window, Color, Element, Length, Size, Subscription, Task};
 
 use crate::appkit::{self, Place};
 use crate::cards::Style;
@@ -86,6 +86,9 @@ struct App {
     graph_frame: Duration,
     menu: Menu,
     menu_opened: Instant,
+    /// Flips on every change but a graph's frame, to have everything painted
+    /// again: only those frames are trusted to repaint just what moved.
+    repaint: bool,
     window: Option<window::Id>,
     /// The window is open but still see-through, waiting to slide on.
     unseen: bool,
@@ -167,7 +170,7 @@ pub fn run() -> iced::Result {
     .title(|_: &App, _| "EdgeMon".to_string())
     .subscription(App::subscription)
     .style(|app: &App, _theme| iced::theme::Style {
-        background_color: app.look().background,
+        background_color: app.background(),
         text_color: app.look().text,
     })
     .run()
@@ -187,6 +190,7 @@ impl App {
             graph_frame: crate::graph::CALM,
             menu: Menu::Closed,
             menu_opened: Instant::now(),
+            repaint: false,
             window: None,
             unseen: false,
             placed: false,
@@ -353,7 +357,21 @@ impl App {
         self.room.keep(space);
     }
 
+    /// A change too small to see, which the drawing library takes as a reason
+    /// to paint the whole window.
+    fn background(&self) -> Color {
+        let mut color = self.look().background;
+        if self.repaint {
+            color.b += if color.b < 0.5 { 1.0 / 255.0 } else { -1.0 / 255.0 };
+        }
+        color
+    }
+
     fn update(&mut self, message: Message) -> Task<Message> {
+        // While the menu is open its frames move buttons about, not graphs.
+        if !matches!(message, Message::Frame) || self.menu != Menu::Closed {
+            self.repaint = !self.repaint;
+        }
         let task = self.act(message);
         self.keep_room();
         task
