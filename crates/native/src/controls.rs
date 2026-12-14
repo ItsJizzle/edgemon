@@ -105,7 +105,7 @@ pub fn bar<'a, M: Clone + 'a>(
             menu_button((34.0, cross))
         };
     };
-    let auto = if fans.auto { "Auto on" } else { "Auto off" };
+    let auto = if fans.auto { "Auto boost: on" } else { "Auto boost: off" };
     if vertical {
         column![
             text("FANS").size(9).font(look.font).color(look.dim).height(11),

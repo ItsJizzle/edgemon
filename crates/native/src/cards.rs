@@ -1140,7 +1140,7 @@ mod tests {
         let room = along - controls::bar_length(true, vertical) - GAP;
         let bar = controls::bar(style, fans, menu, (), cross, vertical);
         let body: Element<'a, ()> = if menu {
-            let labels = ["Cards", "Cyberpunk", "Edge", "Pinned", "Space on", "Size", "Screen", "Quit"];
+            let labels = ["Back", "Move edge", "Docked", "Windows: beside", "Next screen", "Hide"];
             let items = labels
                 .map(|label| Item { label: label.into(), on: true, message: (), extra: None });
             controls::menu(style, items.into(), 10_000.0, (cross, room), vertical, 1.0)

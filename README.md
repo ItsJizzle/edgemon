@@ -67,10 +67,10 @@ cd ~/projects/edgemon && ./scripts/run.sh native
 | The three-bar button | **Cards**, **Dials**, **Look**, **Window** and **Quit** replace the cards; **Back** returns from a section |
 | CPU and GPU dials | Temperature in the middle, load on the first line below |
 | Click a dial card, or Menu > **Dials** > **CPU: temp** (or GPU, RAM, VRAM, Disk) | The dial steps to the next reading: temperature, load or used, clock speed, power |
-| Menu > **Window** > **Edge**, four times | Cards fit on all four edges, nothing cut off |
+| Menu > **Window** > **Move edge**, four times | Cards fit on all four edges, nothing cut off |
 | Ctrl+Alt+E | Strip hides, then comes back |
-| Menu > **Window** > **Space off**, then maximise a window | The window stops at the strip |
-| Menu > **Window** > **Pinned** | A normal window you can drag; press **Float** to re-dock |
+| Menu > **Window** > **Windows: beside**, then maximise a window | The window stops at the strip. Press it for **Windows: under** and the window goes underneath |
+| Menu > **Window** > **Docked** | A normal window you can drag; press **Floating** to dock it again |
 | Menu > **Window** > **Hide**, then run the command below | It comes back |
 | Menu > **Quit**, then start again | It remembers edge and size |
 
@@ -91,8 +91,8 @@ cd ~/projects/edgemon && ./scripts/run.sh native --sensors
 | Try | You should see |
 |---|---|
 | The three-bar button | Menu buttons fly in one by one and stack above it; the cross closes it |
-| Menu > **Look** > **Size**, five times | Five widths. The wider two put the dials in two columns |
-| Menu > **Dials** > **Details on** | Reads **Dials only**: just the dials, drawn larger. Press again for the extra readings |
+| Menu > **Look** > **Next size**, five times | Five widths. The wider two put the dials in two columns |
+| Menu > **Dials** > **Details: on** | Reads **Details: off**: just the dials, drawn larger. Press again for the extra readings |
 | Show only a few cards on a wide strip | They grow to use the space |
 | **Look** > theme button until **Cyberpunk** | Cut corners, yellow tags and buttons, split-colour numbers |
 | Watch it for a minute on the scaled screen | No flashing or black lines at the edges |
@@ -113,7 +113,7 @@ EdgeMon switches between Modes you saved in CoolerControl; it never sets a fan s
 | Let it run out | The same, by itself |
 | Press **Boost**, then **Menu** > **Quit** | The old Mode comes back as it closes |
 | Press **Boost**, then force-close EdgeMon | The old Mode comes back when the 10 minutes are up |
-| **Auto off**, under Boost | Reads **Auto on**: boosts by itself when the CPU or GPU reaches 80 °C, until both are 70 °C or lower |
+| **Auto boost: off**, under Boost | Reads **Auto boost: on**: boosts by itself when the CPU or GPU reaches 80 °C, until both are 70 °C or lower |
 
 To change the times and temperatures, edit `boost_minutes`, `fan_on` and `fan_off` in `~/.config/edgemon/native.json` while EdgeMon is closed. Set `fan_watch` to `"load"` to go by load instead.
 

@@ -527,7 +527,7 @@ impl App {
                 button("Quit", Command::Quit),
             ],
             Menu::Dials => {
-                let details = if config.details { "Details on" } else { "Dials only" };
+                let details = if config.details { "Details: on" } else { "Details: off" };
                 let mut buttons = vec![back, button(details, Command::Details)];
                 // One button for each dial card on show that has a choice.
                 for card in &config.cards {
@@ -542,17 +542,17 @@ impl App {
             Menu::Look => vec![
                 back,
                 button(&self.look().name, Command::NextTheme),
-                button("Size", Command::NextSize),
+                button("Next size", Command::NextSize),
             ],
             Menu::Window => vec![
                 back,
-                button("Edge", Command::NextEdge),
-                button(if config.pinned { "Pinned" } else { "Float" }, Command::TogglePin),
+                button("Move edge", Command::NextEdge),
+                button(if config.pinned { "Docked" } else { "Floating" }, Command::TogglePin),
                 button(
-                    if config.reserve { "Space on" } else { "Space off" },
+                    if config.reserve { "Windows: beside" } else { "Windows: under" },
                     Command::ToggleReserve,
                 ),
-                button("Screen", Command::NextScreen),
+                button("Next screen", Command::NextScreen),
                 button("Hide", Command::Hide),
             ],
         };
