@@ -13,9 +13,10 @@ pub enum Command {
     ToggleReserve,
     NextSize,
     NextScreen,
-    /// Swap what a dial shows, temperature or load.
-    CpuDial,
-    GpuDial,
+    /// Step what a card's dial shows: the next reading this computer has.
+    Dial(Card),
+    /// Show the lines under the dials, or the dials alone.
+    Details,
     /// Show or hide a card.
     ToggleCard(Card),
     /// Move a card one place earlier.
@@ -29,7 +30,7 @@ pub enum Command {
 }
 
 impl Command {
-    /// `name` is the word without dashes; `value` is used by `dock`, `card` and `card-up`.
+    /// `name` is the word without dashes; `value` is used by `dock`, `dial`, `card` and `card-up`.
     pub fn parse(name: &str, value: Option<&str>) -> Option<Self> {
         Some(match name {
             "toggle" => Self::Toggle,
@@ -41,8 +42,10 @@ impl Command {
             "reserve" => Self::ToggleReserve,
             "size" => Self::NextSize,
             "screen" => Self::NextScreen,
-            "cpu-dial" => Self::CpuDial,
-            "gpu-dial" => Self::GpuDial,
+            "dial" => Self::Dial(Card::parse(value?)?),
+            "cpu-dial" => Self::Dial(Card::Cpu),
+            "gpu-dial" => Self::Dial(Card::Gpu),
+            "details" => Self::Details,
             "card" => Self::ToggleCard(Card::parse(value?)?),
             "card-up" => Self::CardUp(Card::parse(value?)?),
             "theme" => Self::NextTheme,
@@ -64,8 +67,8 @@ impl Command {
             Self::ToggleReserve => "reserve".into(),
             Self::NextSize => "size".into(),
             Self::NextScreen => "screen".into(),
-            Self::CpuDial => "cpu-dial".into(),
-            Self::GpuDial => "gpu-dial".into(),
+            Self::Dial(card) => format!("dial {}", card.name()),
+            Self::Details => "details".into(),
             Self::ToggleCard(card) => format!("card {}", card.name()),
             Self::CardUp(card) => format!("card-up {}", card.name()),
             Self::NextTheme => "theme".into(),
@@ -97,8 +100,8 @@ mod tests {
             Command::ToggleReserve,
             Command::NextSize,
             Command::NextScreen,
-            Command::CpuDial,
-            Command::GpuDial,
+            Command::Dial(Card::Ram),
+            Command::Details,
             Command::ToggleCard(Card::Vram),
             Command::CardUp(Card::Processes),
             Command::NextTheme,

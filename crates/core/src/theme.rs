@@ -56,6 +56,8 @@ pub struct Theme {
     /// Number of separate blocks in the dial; 0 draws one smooth arc.
     pub segments: u32,
     pub round_ends: bool,
+    /// Extra shapes: "cyber", or empty for plain cards.
+    pub decor: String,
     /// An installed font's name; empty uses the system's usual font.
     pub font: String,
 }
@@ -80,6 +82,7 @@ impl Default for Theme {
             arc_width: 1.0,
             segments: 0,
             round_ends: true,
+            decor: String::new(),
             font: String::new(),
         }
     }

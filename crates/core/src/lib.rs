@@ -37,11 +37,11 @@ Options (with EdgeMon already running, these control it):
   --reserve       reserve screen space on/off (docked only)
   --size          next thickness
   --screen        next monitor
-  --cpu-dial      CPU dial: temperature or load
-  --gpu-dial      GPU dial: temperature or load
+  --dial NAME     next reading on a dial: cpu, gpu, ram, vram or disk
   --card NAME     show or hide a card: clock, media, cpu, gpu, ram, vram,
                   disk, network, fans, uptime or processes
   --theme         next theme
+  --details       extra readings under the dials, on/off
   --boost         fan boost on/off (needs CoolerControl set up)
   --fan-auto      boost by itself when hot, on/off
   --fan-restore   end a boost left on by a crash
@@ -78,7 +78,7 @@ pub fn start(variant: &str) -> Option<Launch> {
             other => {
                 let name = other.trim_start_matches("--");
                 let value = match name {
-                    "dock" | "card" | "card-up" => args.next(),
+                    "dock" | "dial" | "card" | "card-up" => args.next(),
                     _ => None,
                 };
                 command = Command::parse(name, value.as_deref());

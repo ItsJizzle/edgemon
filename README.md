@@ -59,20 +59,19 @@ cd ~/projects/edgemon && ./scripts/run.sh native
 | Menu > **Cards**, click an arrow | That card moves one place earlier |
 | Every card on, largest **Size** | Cards shrink if needed; none is cut off |
 | Start | A clock card with the time and date |
-| Menu > the theme's name (starts as **Neon**) | Next theme: Neon, Cyberpunk, Phosphor, Dracula, Amber VFD, Mono |
+| Menu > **Look** > the theme's name (starts as **Neon**) | Next theme: Neon, Cyberpunk, Phosphor, Dracula, Amber VFD, Mono |
 | Menu > **Cards** > **Music** (only if it is greyed out), then **Back** | A music card under the clock, or at the end if you have saved settings. With no player open it says "Nothing playing" |
 | Play something in a browser, then in a music app | Title, artist and a picture where the player provides one. Spotify's cover art is downloaded from its picture server (`i.scdn.co`), the only place on the internet EdgeMon connects to |
 | The three buttons on the music card | Previous, play or pause, next. A faded button is one the player does not offer |
 | Compare with KDE System Monitor | Numbers close to each other |
-| **Menu** | The buttons replace the cards; **Back** returns |
+| The three-bar button | **Cards**, **Dials**, **Look**, **Window** and **Quit** replace the cards; **Back** returns from a section |
 | CPU and GPU dials | Temperature in the middle, load on the first line below |
-| Menu > **CPU: temp** or **GPU: temp**, then **Back** | That dial shows load instead; choose again to switch back |
-| Menu > **Edge**, four times | Cards fit on all four edges, nothing cut off |
-| Menu > **Size**, three times | Three thicknesses, nothing cut off |
+| Click a dial card, or Menu > **Dials** > **CPU: temp** (or GPU, RAM, VRAM, Disk) | The dial steps to the next reading: temperature, load or used, clock speed, power |
+| Menu > **Window** > **Edge**, four times | Cards fit on all four edges, nothing cut off |
 | Ctrl+Alt+E | Strip hides, then comes back |
-| Menu > **Space off**, then maximise a window | The window stops at the strip |
-| Menu > **Pinned** | A normal window you can drag; press **Float** to re-dock |
-| Menu > **Hide**, then run the command below | It comes back |
+| Menu > **Window** > **Space off**, then maximise a window | The window stops at the strip |
+| Menu > **Window** > **Pinned** | A normal window you can drag; press **Float** to re-dock |
+| Menu > **Window** > **Hide**, then run the command below | It comes back |
 | Menu > **Quit**, then start again | It remembers edge and size |
 
 ```bash
@@ -87,6 +86,17 @@ To print the readings in the terminal without opening the strip:
 cd ~/projects/edgemon && ./scripts/run.sh native --sensors
 ```
 
+## Layout
+
+| Try | You should see |
+|---|---|
+| The three-bar button | Menu buttons fly in one by one and stack above it; the cross closes it |
+| Menu > **Look** > **Size**, five times | Five widths. The wider two put the dials in two columns |
+| Menu > **Dials** > **Details on** | Reads **Dials only**: just the dials, drawn larger. Press again for the extra readings |
+| Show only a few cards on a wide strip | They grow to use the space |
+| **Look** > theme button until **Cyberpunk** | Cut corners, yellow tags and buttons, split-colour numbers |
+| Watch it for a minute on the scaled screen | No flashing or black lines at the edges |
+
 ## Fan boost
 
 EdgeMon switches between Modes you saved in CoolerControl; it never sets a fan speed itself.
@@ -94,7 +104,7 @@ EdgeMon switches between Modes you saved in CoolerControl; it never sets a fan s
 1. Install CoolerControl: `ujust install-coolercontrol install`
 2. In http://localhost:11987, save a Mode called `Standard` (everyday) and one called `Boost` (fans up).
 3. Make an access token with **Write Access**, then run `~/projects/edgemon/scripts/save-token.sh` and paste it.
-4. Restart EdgeMon. A **Boost** button appears above **Menu**.
+4. Restart EdgeMon. A **Boost** button appears at the end of the strip, above the menu button (three bars).
 
 | Try | You should see |
 |---|---|
@@ -103,7 +113,7 @@ EdgeMon switches between Modes you saved in CoolerControl; it never sets a fan s
 | Let it run out | The same, by itself |
 | Press **Boost**, then **Menu** > **Quit** | The old Mode comes back as it closes |
 | Press **Boost**, then force-close EdgeMon | The old Mode comes back when the 10 minutes are up |
-| Menu > **Auto off** | Reads **Auto fans**: boosts by itself when the CPU or GPU reaches 80 °C, until both are 70 °C or lower |
+| **Auto off**, under Boost | Reads **Auto on**: boosts by itself when the CPU or GPU reaches 80 °C, until both are 70 °C or lower |
 
 To change the times and temperatures, edit `boost_minutes`, `fan_on` and `fan_off` in `~/.config/edgemon/native.json` while EdgeMon is closed. Set `fan_watch` to `"load"` to go by load instead.
 

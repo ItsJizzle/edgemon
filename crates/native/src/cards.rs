@@ -10,6 +10,7 @@ use edgemon_core::sensors::{Disk, LocalTime, Memory, Processor, Reading};
 use edgemon_core::theme::{Rgb, Theme as ThemeFile};
 use iced::widget::canvas;
 use iced::widget::image::Handle;
+use iced::widget::{mouse_area, Column, Row};
 use iced::widget::text::Alignment as Align;
 use iced::{alignment, mouse, Color, Element, Font, Length, Point, Radians, Rectangle, Renderer, Size, Theme};
 
@@ -35,6 +36,8 @@ pub struct Style {
     pub arc_width: f32,
     pub segments: u32,
     pub round_ends: bool,
+    /// Cyberpunk's own shapes and details.
+    pub cyber: bool,
     pub font: Font,
 }
 
@@ -68,8 +71,30 @@ impl Style {
             arc_width: theme.arc_width.clamp(0.3, 2.0),
             segments: theme.segments.min(60),
             round_ends: theme.round_ends,
+            cyber: theme.decor == "cyber",
             font,
         }
+    }
+
+    /// Cyberpunk buttons are solid warning yellow with dark lettering.
+    pub fn button_fill(&self) -> Color {
+        if self.cyber { self.border } else { self.button }
+    }
+
+    pub fn button_lit(&self) -> Color {
+        if self.cyber { self.arc_from } else { self.button_hover }
+    }
+
+    pub fn button_off(&self) -> Color {
+        self.button
+    }
+
+    pub fn on_button(&self) -> Color {
+        if self.cyber { self.background } else { self.text }
+    }
+
+    pub fn faded(&self) -> Color {
+        Color { a: 0.7, ..self.dim }
     }
 
     /// `arc_from` at 0, `arc_to` at 1.
@@ -95,6 +120,7 @@ pub const GAP: f32 = 4.0;
 /// Width of one letter as a share of the text size; fixed-width fonts are widest.
 pub const LETTER: f32 = 0.62;
 
+#[derive(Debug, Clone)]
 enum Body {
     Gauge {
         /// How far round the arc goes, 0 to 100.
@@ -113,9 +139,19 @@ enum Body {
     Media(Option<Song>),
 }
 
+#[derive(Debug, Clone)]
 pub struct Panel {
     name: String,
     body: Body,
+    /// Set on dial cards, so a click can step what they show.
+    card: Option<Card>,
+}
+
+impl Panel {
+    fn on(mut self, card: Card) -> Self {
+        self.card = Some(card);
+        self
+    }
 }
 
 /// The cards this machine has sensors for.
@@ -141,21 +177,23 @@ pub fn panels(reading: &Reading, config: &Config, playing: Option<&Playing>) -> 
             Card::Clock => panels.extend(reading.time.map(clock_face)),
             Card::Media => panels.push(Panel {
                 name: "Music".into(),
+                card: None,
                 body: Body::Media(playing.map(Song::new)),
             }),
-            Card::Cpu => panels.push(processor("CPU", &reading.cpu, config.cpu_dial)),
-            Card::Gpu => panels
-                .extend(reading.gpu.as_ref().map(|gpu| processor("GPU", gpu, config.gpu_dial))),
-            Card::Ram => panels.extend(reading.ram.as_ref().map(|ram| {
-                let lines = vec![size(ram.used), format!("of {}", size(ram.total))];
-                percent("RAM", ram.percent(), lines)
-            })),
-            Card::Vram => panels.extend(reading.vram.as_ref().map(video_memory)),
+            Card::Cpu => panels.push(processor(Card::Cpu, &reading.cpu, config.cpu_dial)),
+            Card::Gpu => panels.extend(
+                reading.gpu.as_ref().map(|gpu| processor(Card::Gpu, gpu, config.gpu_dial)),
+            ),
+            Card::Ram => {
+                panels.extend(reading.ram.as_ref().map(|ram| memory(ram, config.ram_dial)))
+            }
+            Card::Vram => panels
+                .extend(reading.vram.as_ref().map(|vram| video_memory(vram, config.vram_dial))),
             Card::Disk => {
                 let many = reading.disks.len() > 1;
                 panels.extend(reading.disks.iter().enumerate().map(|(index, d)| {
                     let name = if many { format!("Disk {}", index + 1) } else { "Disk".into() };
-                    disk(&name, d)
+                    disk(&name, d, config.disk_dial)
                 }));
             }
             Card::Network => panels.extend(reading.network.map(|net| {
@@ -185,47 +223,200 @@ pub fn panels(reading: &Reading, config: &Config, playing: Option<&Playing>) -> 
             }
         }
     }
+    if !config.details {
+        for panel in &mut panels {
+            if let Body::Gauge { lines, .. } = &mut panel.body {
+                lines.clear();
+            }
+        }
+    }
     panels
 }
 
-impl Panel {
-    /// (width, height) at full size, with `inside` points across the strip.
-    pub fn size(&self, inside: f32, vertical: bool) -> (f32, f32) {
-        let room = inside - 2.0 * PAD;
-        let (width, height) = match &self.body {
-            Body::Media(song) => media::size(song.as_ref(), room, vertical),
-            Body::Gauge { lines, .. } if vertical => (room, room + lines.len() as f32 * LINE),
-            Body::Gauge { .. } => (room + 72.0, room),
-            Body::Clock { .. } if vertical => (room, 2.0 * LINE + 10.0),
-            Body::Clock { .. } => (96.0, room),
-            Body::List(rows) if vertical => (room, (rows.len() + 1) as f32 * LINE + 2.0),
-            Body::List(rows) => {
-                let columns = rows.len().div_ceil(rows_per_column(room)).max(1);
-                (columns as f32 * COLUMN, room)
-            }
-        };
-        (width + 2.0 * PAD, height + 2.0 * PAD)
-    }
+/// Cell width at which vertical text is full size, and cell height for rows.
+const CELL_WIDTH: f32 = 84.0;
+const CELL_HEIGHT: f32 = 58.0;
+/// The narrowest a column, and the lowest a row, may get.
+const MIN_WIDTH: f32 = 60.0;
+const MIN_HEIGHT: f32 = 46.0;
+/// Cards grow this far past their normal size when there is room.
+const MAX_SCALE: f32 = 2.0;
+/// Dials stop growing here (at normal size), and fill this share of the room
+/// for them: nearly all of it when there are no lines underneath.
+const MAX_DIAL: f32 = 100.0;
+const DIAL_SHARE: f32 = 0.82;
+const DIAL_ALONE: f32 = 0.95;
+/// Width of clocks and empty music cards in a top or bottom strip.
+const CLOCK_WIDTH: f32 = 92.0;
+
+/// The dial's side in `room` points across, at text scale `k`.
+fn dial_side(room: f32, k: f32, lines: usize) -> f32 {
+    room.min(MAX_DIAL * k) * if lines == 0 { DIAL_ALONE } else { DIAL_SHARE }
 }
 
 fn rows_per_column(height: f32) -> usize {
     (((height - LINE) / LINE).floor() as usize).max(1)
 }
 
-/// How much to shrink cards of these lengths so that all of them, and `fixed`
-/// points of other things, fit in `available`. Never more than full size.
-pub fn fit(lengths: &[f32], available: f32, fixed: f32) -> f32 {
-    let wanted: f32 = lengths.iter().sum();
-    let room = available - fixed - GAP * lengths.len() as f32;
-    if wanted <= room || wanted <= 0.0 {
-        return 1.0;
+impl Panel {
+    /// Wide cards take a whole row (or column) of the grid to themselves.
+    fn wide(&self) -> bool {
+        match &self.body {
+            Body::Clock { .. } | Body::Media(_) => true,
+            Body::List(rows) => rows.len() > 2,
+            Body::Gauge { .. } => false,
+        }
     }
-    (room / wanted).max(0.0)
+
+    /// How much of the strip's length the card needs when it is `cross` points
+    /// the other way, at full text size.
+    fn length(&self, cross: f32, vertical: bool) -> f32 {
+        let room = (cross - 2.0 * PAD).max(1.0);
+        let content = match (&self.body, vertical) {
+            (Body::Gauge { lines, .. }, true) => {
+                dial_side(room, 1.0, lines.len()) + lines.len() as f32 * LINE + 4.0
+            }
+            (Body::Gauge { lines, .. }, false) => {
+                let side = dial_side(room, 1.0, lines.len());
+                // Lines go under the dial if there is height for them.
+                if lines.is_empty() {
+                    side.max(56.0)
+                } else if room + 0.5 >= side + lines.len() as f32 * LINE {
+                    side.max(78.0)
+                } else {
+                    side + 76.0
+                }
+            }
+            (Body::Clock { .. }, true) => 2.0 * LINE + 10.0,
+            (Body::Clock { .. }, false) | (Body::Media(None), false) => CLOCK_WIDTH,
+            (Body::Media(None), true) => 2.0 * LINE + 4.0,
+            (Body::Media(Some(_)), true) if room >= 190.0 => media::UNDER + 4.0,
+            (Body::Media(Some(_)), true) => room.min(96.0) + media::SPACE + media::UNDER,
+            (Body::Media(Some(_)), false) if room >= 108.0 => {
+                (room - media::UNDER - media::SPACE).max(100.0)
+            }
+            (Body::Media(Some(_)), false) => room + media::SPACE + media::BESIDE,
+            (Body::List(rows), true) => {
+                let columns = ((room / 104.0).floor() as usize).clamp(1, rows.len().max(1));
+                (rows.len().div_ceil(columns) + 1) as f32 * LINE + 4.0
+            }
+            (Body::List(rows), false) => {
+                let columns = rows.len().div_ceil(rows_per_column(room)).max(1);
+                columns as f32 * if rows.len() > 2 { COLUMN } else { 80.0 }
+            }
+        };
+        content + 2.0 * PAD
+    }
 }
 
-fn percent(name: &str, percent: f32, lines: Vec<String>) -> Panel {
-    let body = Body::Gauge { fill: percent, value: format!("{percent:.0}%"), lines };
-    Panel { name: name.into(), body }
+/// A card and the size it is given.
+pub struct Cell {
+    pub panel: Panel,
+    pub width: f32,
+    pub height: f32,
+}
+
+/// The cards laid out: rows of a side strip, or columns of a top or bottom one.
+pub struct Grid {
+    pub lanes: Vec<Vec<Cell>>,
+    /// Text scale.
+    pub scale: f32,
+}
+
+impl Grid {
+    /// How much of the strip's length is used.
+    pub fn length(&self, vertical: bool) -> f32 {
+        let lanes: f32 = self
+            .lanes
+            .iter()
+            .map(|lane| lane.iter().map(|c| if vertical { c.height } else { c.width }))
+            .map(|lengths| lengths.fold(0.0, f32::max))
+            .sum();
+        lanes + GAP * self.lanes.len().saturating_sub(1) as f32
+    }
+}
+
+/// Small cards side by side, wide ones alone, without leaving holes: a wide
+/// card that arrives while a lane is half full waits for it to fill.
+fn group(panels: Vec<Panel>, tracks: usize) -> Vec<Vec<Panel>> {
+    let (mut lanes, mut open) = (Vec::new(), Vec::new());
+    let mut waiting: Vec<Panel> = Vec::new();
+    for panel in panels {
+        if tracks > 1 && !panel.wide() {
+            open.push(panel);
+            if open.len() == tracks {
+                lanes.push(std::mem::take(&mut open));
+                lanes.extend(waiting.drain(..).map(|p| vec![p]));
+            }
+        } else if open.is_empty() {
+            lanes.push(vec![panel]);
+        } else {
+            waiting.push(panel);
+        }
+    }
+    if !open.is_empty() {
+        lanes.push(open);
+    }
+    lanes.extend(waiting.into_iter().map(|p| vec![p]));
+    lanes
+}
+
+/// How many lanes wide the strip could be.
+fn most_tracks(cross: f32, vertical: bool) -> usize {
+    let least = if vertical { MIN_WIDTH } else { MIN_HEIGHT };
+    (((cross + GAP) / (least + GAP)).floor() as usize).clamp(1, 3)
+}
+
+/// Each card's share of a lane, across the strip.
+fn across(cross: f32, cards: usize) -> f32 {
+    (cross - GAP * (cards - 1) as f32) / cards as f32
+}
+
+/// Fit the cards into a strip `cross` points across and `room` points long,
+/// using as many columns (or rows) as keeps the text largest.
+pub fn grid(panels: Vec<Panel>, cross: f32, room: f32, vertical: bool) -> Grid {
+    let full = if vertical { CELL_WIDTH } else { CELL_HEIGHT };
+    let shape = |tracks: usize, lanes: &[Vec<Panel>]| {
+        let text = (across(cross, tracks) / full).min(MAX_SCALE);
+        let lengths: Vec<f32> = lanes
+            .iter()
+            .map(|lane| {
+                let share = across(cross, lane.len());
+                // Cards sharing a lane are all as long as the longest.
+                lane.iter()
+                    .map(|p| p.length(share / text, vertical) * text)
+                    .fold(0.0, f32::max)
+            })
+            .collect();
+        let cards: f32 = lengths.iter().sum();
+        let gaps = GAP * lanes.len().saturating_sub(1) as f32;
+        // Never longer than the strip, however big the width would allow.
+        let shrink = if cards > 0.0 { ((room - gaps) / cards).clamp(0.0, 1.0) } else { 1.0 };
+        (text, shrink, lengths)
+    };
+
+    let mut best = (1, 0.0);
+    for tracks in 1..=most_tracks(cross, vertical) {
+        let (text, shrink, _) = shape(tracks, &group(panels.clone(), tracks));
+        // Another column has to be clearly better to be worth it.
+        if text * shrink > best.1 * 1.03 {
+            best = (tracks, text * shrink);
+        }
+    }
+
+    let lanes = group(panels, best.0);
+    let (text, shrink, lengths) = shape(best.0, &lanes);
+    let lanes = lanes
+        .into_iter()
+        .zip(lengths)
+        .map(|(lane, length)| {
+            let share = across(cross, lane.len());
+            let along = length * shrink;
+            let (width, height) = if vertical { (share, along) } else { (along, share) };
+            lane.into_iter().map(|panel| Cell { panel, width, height }).collect()
+        })
+        .collect();
+    Grid { lanes, scale: text * shrink }
 }
 
 fn clock_face(time: LocalTime) -> Panel {
@@ -238,11 +429,11 @@ fn clock_face(time: LocalTime) -> Panel {
         time: format!("{:02}:{:02}", time.hour, time.minute),
         date: format!("{day} {} {month}", time.day),
     };
-    Panel { name: "Clock".into(), body }
+    Panel { name: "Clock".into(), body, card: None }
 }
 
 fn list(name: &str, rows: Vec<(String, String)>) -> Panel {
-    Panel { name: name.into(), body: Body::List(rows) }
+    Panel { name: name.into(), body: Body::List(rows), card: None }
 }
 
 fn size(bytes: u64) -> String {
@@ -285,46 +476,148 @@ fn clock(mhz: f32) -> String {
     }
 }
 
-/// The dial shows one reading and the lines below show the rest. A machine
-/// without a temperature sensor gets load on the dial.
-fn processor(name: &str, p: &Processor, dial: Dial) -> Panel {
-    let temp = (dial == Dial::Temp).then_some(p.temp_c).flatten();
-    let lines = [
-        temp.map(|_| format!("{:.0}% load", p.load)),
-        p.clock_mhz.map(clock),
-        p.temp_c.filter(|_| temp.is_none()).map(|t| format!("{t:.0} °C")),
-        p.power_w.map(|w| format!("{w:.0} W")),
-    ];
-    let lines = lines.into_iter().flatten().collect();
-    match temp {
-        // A full circle is 100 °C.
-        Some(t) => {
-            let body = Body::Gauge { fill: t, value: format!("{t:.0}°"), lines };
-            Panel { name: name.into(), body }
-        }
-        None => percent(name, p.load, lines),
-    }
+/// One thing a dial can show.
+struct Choice {
+    dial: Dial,
+    /// The big number.
+    value: String,
+    /// How far round the arc goes, 0 to 100.
+    fill: f32,
+    /// Added to the card's name when the number needs its unit.
+    unit: &'static str,
+    /// How it reads as a line under the dial.
+    line: String,
 }
 
-fn video_memory(vram: &Memory) -> Panel {
+fn temperature(t: f32) -> Choice {
+    // A full circle is 100 °C.
+    let line = format!("{t:.0} °C");
+    Choice { dial: Dial::Temp, value: format!("{t:.0}°"), fill: t, unit: "", line }
+}
+
+fn share(percent: f32, word: &str) -> Choice {
+    let value = format!("{percent:.0}%");
+    let line = format!("{percent:.0}% {word}");
+    Choice { dial: Dial::Load, value, fill: percent, unit: "", line }
+}
+
+/// `full` is the clock speed that fills the arc.
+fn speed(mhz: f32, full: f32) -> Choice {
+    let (value, unit) = if mhz >= 1000.0 {
+        (format!("{:.2}", mhz / 1000.0), "GHz")
+    } else {
+        (format!("{mhz:.0}"), "MHz")
+    };
+    Choice { dial: Dial::Clock, value, fill: 100.0 * mhz / full, unit, line: clock(mhz) }
+}
+
+fn watts(power: f32, full: f32) -> Choice {
+    let value = format!("{power:.0}");
+    let line = format!("{power:.0} W");
+    Choice { dial: Dial::Power, value, fill: 100.0 * power / full, unit: "W", line }
+}
+
+/// The dial shows the chosen reading (or the first there is) and the lines
+/// below show the rest.
+fn gauge(name: &str, choices: Vec<Choice>, dial: Dial, fixed: Vec<String>) -> Panel {
+    let shown = choices.iter().position(|c| c.dial == dial).unwrap_or(0);
+    let others = choices.iter().enumerate().filter(|(index, _)| *index != shown);
+    let mut lines: Vec<String> = others.map(|(_, c)| c.line.clone()).collect();
+    // The share used reads best above the amounts, a temperature below them.
+    let after = lines.iter().position(|line| line.ends_with("used")).map_or(0, |at| at + 1);
+    lines.splice(after..after, fixed);
+    let chosen = &choices[shown];
+    let name = match chosen.unit {
+        "" => name.to_string(),
+        unit => format!("{name} {unit}"),
+    };
+    let body = Body::Gauge { fill: chosen.fill, value: chosen.value.clone(), lines };
+    Panel { name, body, card: None }
+}
+
+/// First choice listed is what a card falls back to.
+fn processor(card: Card, p: &Processor, dial: Dial) -> Panel {
+    // The clock speed and power that fill the arc.
+    let (name, top_mhz, top_watts) = match card {
+        Card::Gpu => ("GPU", 3500.0, 400.0),
+        _ => ("CPU", 6000.0, 200.0),
+    };
+    let choices = processor_choices(p, top_mhz, top_watts);
+    // A machine without a temperature sensor gets load on the dial.
+    let dial = if dial == Dial::Temp && p.temp_c.is_none() { Dial::Load } else { dial };
+    gauge(name, choices, dial, Vec::new()).on(card)
+}
+
+fn processor_choices(p: &Processor, top_mhz: f32, top_watts: f32) -> Vec<Choice> {
+    let choices = [
+        Some(share(p.load, "load")),
+        p.clock_mhz.map(|mhz| speed(mhz, top_mhz)),
+        p.temp_c.map(temperature),
+        p.power_w.map(|w| watts(w, top_watts)),
+    ];
+    choices.into_iter().flatten().collect()
+}
+
+fn memory(m: &Memory, dial: Dial) -> Panel {
+    let choices = [
+        Some(share(m.percent(), "used")),
+        m.temp_c.map(temperature),
+    ];
+    let amounts = vec![size(m.used), format!("of {}", size(m.total))];
+    gauge("RAM", choices.into_iter().flatten().collect(), dial, amounts).on(Card::Ram)
+}
+
+fn video_memory(vram: &Memory, dial: Dial) -> Panel {
     // Three lines fit, so used and total share one.
     let used = vram.used as f64 / (1u64 << 30) as f64;
     let total = vram.total as f64 / (1u64 << 30) as f64;
-    let lines = [
-        Some(format!("{used:.1}/{total:.0} GiB")),
-        vram.clock_mhz.map(clock),
-        vram.temp_c.map(|t| format!("{t:.0} °C")),
+    let choices = [
+        Some(share(vram.percent(), "used")),
+        vram.clock_mhz.map(|mhz| speed(mhz, 3000.0)),
+        vram.temp_c.map(temperature),
     ];
-    percent("VRAM", vram.percent(), lines.into_iter().flatten().collect())
+    let amounts = vec![format!("{used:.1}/{total:.0} GiB")];
+    gauge("VRAM", choices.into_iter().flatten().collect(), dial, amounts).on(Card::Vram)
 }
 
-fn disk(name: &str, disk: &Disk) -> Panel {
-    let lines = [
-        Some(size(disk.used)),
-        Some(format!("of {}", size(disk.total))),
-        disk.temp_c.map(|t| format!("{t:.0} °C")),
+fn disk(name: &str, disk: &Disk, dial: Dial) -> Panel {
+    let choices = [
+        Some(share(disk.percent(), "used")),
+        disk.temp_c.map(temperature),
     ];
-    percent(name, disk.percent(), lines.into_iter().flatten().collect())
+    let amounts = vec![size(disk.used), format!("of {}", size(disk.total))];
+    gauge(name, choices.into_iter().flatten().collect(), dial, amounts).on(Card::Disk)
+}
+
+/// The readings this computer can put on a card's dial.
+pub fn dial_options(card: Card, reading: &Reading) -> Vec<Dial> {
+    let has = |list: [(Dial, bool); 4]| {
+        list.into_iter().filter(|(_, there)| *there).map(|(dial, _)| dial).collect()
+    };
+    let processor = |p: &Processor| {
+        has([
+            (Dial::Temp, p.temp_c.is_some()),
+            (Dial::Load, true),
+            (Dial::Clock, p.clock_mhz.is_some()),
+            (Dial::Power, p.power_w.is_some()),
+        ])
+    };
+    let memory = |temp: bool, clock: bool| {
+        has([(Dial::Load, true), (Dial::Temp, temp), (Dial::Clock, clock), (Dial::Power, false)])
+    };
+    match card {
+        Card::Cpu => processor(&reading.cpu),
+        Card::Gpu => reading.gpu.as_ref().map(processor).unwrap_or_default(),
+        Card::Ram => reading.ram.map(|m| memory(m.temp_c.is_some(), false)).unwrap_or_default(),
+        Card::Vram => reading
+            .vram
+            .map(|m| memory(m.temp_c.is_some(), m.clock_mhz.is_some()))
+            .unwrap_or_default(),
+        Card::Disk => {
+            reading.disks.first().map(|d| memory(d.temp_c.is_some(), false)).unwrap_or_default()
+        }
+        _ => Vec::new(),
+    }
 }
 
 /// The largest size up to `wanted` at which `content` fits in `width`.
@@ -333,24 +626,56 @@ fn fitted(content: &str, width: f32, wanted: f32) -> f32 {
     wanted.min(width / (letters * LETTER))
 }
 
-/// One card as a widget, at `scale` of its full size.
-pub fn view<'a, M: Clone + 'a>(
-    panel: Panel,
+/// One card as a widget.
+fn card<'a, M: Clone + 'a>(
+    cell: Cell,
     scale: f32,
     style: &'a Style,
     art: Option<&Handle>,
-    inside: f32,
-    vertical: bool,
     on_press: impl Fn(Control) -> M,
+    on_dial: impl Fn(Card) -> M,
 ) -> Element<'a, M> {
-    let (width, height) = panel.size(inside, vertical);
+    let Cell { panel, width, height } = cell;
+    let dial = panel.card;
     if let Body::Media(song) = &panel.body {
-        return media::view(song.as_ref(), art, style, scale, (width, height), vertical, on_press);
+        // Bigger words than this only cut song titles off sooner.
+        let words = scale.min(1.35);
+        return media::view(song.as_ref(), art, style, words, (width, height), on_press);
     }
-    canvas(Drawn { panel, scale, style })
-        .width(Length::Fixed(width * scale))
-        .height(Length::Fixed(height * scale))
-        .into()
+    let drawn = canvas(Drawn { panel, scale, style })
+        .width(Length::Fixed(width))
+        .height(Length::Fixed(height));
+    match dial {
+        Some(card) => mouse_area(drawn).on_press(on_dial(card)).into(),
+        None => drawn.into(),
+    }
+}
+
+/// All the cards in their grid.
+pub fn view<'a, M: Clone + 'a>(
+    grid: Grid,
+    style: &'a Style,
+    art: Option<&Handle>,
+    vertical: bool,
+    on_press: impl Fn(Control) -> M + Clone,
+    on_dial: impl Fn(Card) -> M + Clone,
+) -> Element<'a, M> {
+    let scale = grid.scale;
+    let lanes = grid.lanes.into_iter().map(|lane| {
+        let cards = lane
+            .into_iter()
+            .map(|cell| card(cell, scale, style, art, on_press.clone(), on_dial.clone()));
+        if vertical {
+            Row::with_children(cards).spacing(GAP).into()
+        } else {
+            Column::with_children(cards).spacing(GAP).into()
+        }
+    });
+    if vertical {
+        Column::with_children(lanes).spacing(GAP).into()
+    } else {
+        Row::with_children(lanes).spacing(GAP).into()
+    }
 }
 
 /// A panel drawn in a theme at `scale` of its full size.
@@ -387,12 +712,37 @@ impl Pen<'_, '_> {
         self.write(content, x, y, color, size, Align::Center);
     }
 
-    /// A gauge in the square of `side` at the contents' top left.
-    fn gauge(&mut self, side: f32, fill: f32, k: f32) {
+    /// A big number. Cyberpunk splits it into red and cyan ghosts first.
+    fn headline(&mut self, content: &str, x: f32, y: f32, width: f32, size: f32) {
+        if self.style.cyber {
+            let shift = (size / 18.0).max(1.0);
+            let cyan = self.style.arc_from;
+            self.centred(content, x - shift, y, width, GLITCH_RED, size);
+            self.centred(content, x + shift, y + 0.5, width, cyan, size);
+        }
+        self.centred(content, x, y, width, self.style.text, size);
+    }
+
+    /// A gauge in the square of `side` whose left edge is `left` along.
+    fn gauge(&mut self, left: f32, side: f32, fill: f32, k: f32) {
         let style = self.style;
-        let center = Point::new(self.origin.x + side / 2.0, self.origin.y + side / 2.0);
-        let width = (side / 16.0).clamp(4.0 * k, 8.0 * k) * style.arc_width;
-        let radius = (side / 2.0 - width).max(1.0);
+        let center = Point::new(self.origin.x + left + side / 2.0, self.origin.y + side / 2.0);
+        let width = dial_width(side, k) * style.arc_width;
+        // Cyberpunk keeps room outside the arc for a ring of tick marks.
+        let ticks = if style.cyber { 4.0 * k } else { 0.0 };
+        let radius = (side / 2.0 - width / 2.0 - ticks - 1.0).max(1.0);
+        if style.cyber {
+            for tick in 0..=24 {
+                let angle = START + SWEEP * tick as f32 / 24.0;
+                let major = tick % 6 == 0;
+                let at = |r: f32| Point::new(center.x + r * angle.cos(), center.y + r * angle.sin());
+                let inner = radius + width / 2.0 + 1.0;
+                let long = if major { 4.0 } else { 2.0 };
+                let mark = canvas::Path::line(at(inner), at(inner + long * k));
+                let color = if major { style.border } else { style.dim };
+                self.frame.stroke(&mark, canvas::Stroke::default().with_width(1.0).with_color(color));
+            }
+        }
         let share = (fill / 100.0).clamp(0.0, 1.0);
 
         let arc = |from: f32, to: f32| {
@@ -415,18 +765,22 @@ impl Pen<'_, '_> {
         if style.segments > 0 {
             let count = style.segments;
             let step = SWEEP / count as f32;
+            // Round tips reach past each block's ends, so leave room for them.
+            let block_width = width * 0.8;
+            let length = (step - (block_width + 1.2) / radius).max(0.01);
+            let inset = (step - length) / 2.0;
             let on = (share * count as f32).round() as u32;
             for index in 0..count {
-                let from = step * index as f32;
-                let block = arc(from, from + step * 0.7);
+                let from = step * index as f32 + inset;
+                let block = arc(from, from + length);
                 if index < on {
                     if style.glow > 0.0 {
-                        self.frame.stroke(&block, stroke(width * 1.8, glow));
+                        self.frame.stroke(&block, stroke(block_width * 1.6, glow));
                     }
                     let colour = style.blend(index as f32 / count as f32);
-                    self.frame.stroke(&block, stroke(width, colour));
+                    self.frame.stroke(&block, stroke(block_width, colour));
                 } else {
-                    self.frame.stroke(&block, stroke(width, style.track));
+                    self.frame.stroke(&block, stroke(block_width, style.track));
                 }
             }
             return;
@@ -465,41 +819,56 @@ impl<Message> canvas::Program<Message> for Drawn<'_> {
         let pad = PAD * k;
         let name = &self.panel.name;
 
-        // The card itself, inset so its one point border is not cut off.
-        let outline = canvas::Path::rounded_rectangle(
-            Point::new(0.5, 0.5),
-            Size::new((bounds.width - 1.0).max(0.0), (bounds.height - 1.0).max(0.0)),
-            (style.corner * k).into(),
-        );
-        frame.fill(&outline, style.panel);
-        frame.stroke(
-            &outline,
-            canvas::Stroke::default().with_width(1.0).with_color(style.border),
-        );
+        let (card_width, card_height) = (bounds.width, bounds.height);
+        if style.cyber {
+            cyber_panel(&mut frame, style, card_width, card_height, k);
+        } else {
+            let shape = canvas::Path::rounded_rectangle(
+                Point::ORIGIN,
+                Size::new(card_width, card_height),
+                (style.corner * k).into(),
+            );
+            frame.fill(&shape, style.panel);
+        }
 
-        let width = (bounds.width - 2.0 * pad).max(1.0);
-        let height = (bounds.height - 2.0 * pad).max(1.0);
+        let width = (card_width - 2.0 * pad).max(1.0);
+        let height = (card_height - 2.0 * pad).max(1.0);
         let mut pen = Pen { frame: &mut frame, style, origin: Point::new(pad, pad) };
+        // Cyberpunk writes its labels as yellow tags.
+        let tag = if style.cyber { name.to_uppercase() } else { name.clone() };
+        let tag_color = if style.cyber { style.border } else { style.dim };
         match &self.panel.body {
             Body::Media(_) => {}
             Body::Gauge { fill, value, lines } => {
-                // The gauge is square: at the top of a tall card, at the left of a wide one.
-                let tall = height > width + 1.0 || lines.is_empty();
-                let side = width.min(height);
-                pen.gauge(side, *fill, k);
-                let middle = side / 2.0;
-                let radius = middle - (side / 16.0).clamp(4.0 * k, 8.0 * k);
-                let big = (radius * 0.55).max(12.0 * k);
-                pen.centred(value, middle, middle, radius * 1.7, style.text, big);
-                // The name sits in the gap at the bottom of the arc.
-                pen.centred(name, middle, side - 7.0 * k, side, style.dim, 10.0 * k);
-
                 let count = lines.len() as f32;
-                let (x, room, first) = if tall {
+                let dial = dial_side(width, k, lines.len()).min(height);
+                // Lines go under the dial, or beside it in a wide, low card.
+                let under = dial + count * line <= height + 0.5 || width < dial + 50.0 * k;
+                let side = if under {
+                    dial.min((height - count * line).max(24.0 * k))
+                } else {
+                    height.min(MAX_DIAL * k) * 0.92
+                };
+                let beside = (width - side).clamp(1.0, 90.0 * k);
+                let left = if under {
+                    (width - side) / 2.0
+                } else {
+                    ((width - side - beside) / 2.0).max(0.0)
+                };
+                let used = if under { side + count * line } else { side };
+                pen.origin.y += ((height - used) / 2.0).max(0.0);
+                pen.gauge(left, side, *fill, k);
+                let middle = side / 2.0;
+                let inside = middle - dial_width(side, k) - if style.cyber { 4.0 * k } else { 0.0 };
+                let big = (inside * 0.62).max(11.0 * k);
+                pen.headline(value, left + middle, middle, inside * 1.75, big);
+                // The name sits in the gap at the bottom of the arc.
+                pen.centred(&tag, left + middle, side - 6.0 * k, side, tag_color, 10.0 * k);
+
+                let (x, room, first) = if under {
                     (width / 2.0, width, side + line / 2.0)
                 } else {
-                    let room = width - side;
-                    (side + room / 2.0, room, middle - (count - 1.0) * line / 2.0)
+                    (left + side + beside / 2.0, beside, middle - (count - 1.0) * line / 2.0)
                 };
                 for (index, text) in lines.iter().enumerate() {
                     let y = first + index as f32 * line;
@@ -509,22 +878,21 @@ impl<Message> canvas::Program<Message> for Drawn<'_> {
             Body::Clock { time, date } => {
                 let middle = height / 2.0;
                 let x = width / 2.0;
-                pen.centred(time, x, middle - 7.0 * k, width, style.text, 24.0 * k);
+                pen.headline(time, x, middle - 7.0 * k, width - 6.0 * k, 26.0 * k);
                 pen.centred(date, x, middle + 12.0 * k, width, style.dim, 11.0 * k);
             }
             Body::List(rows) => {
-                let one_column = height + 0.5 >= (rows.len() + 1) as f32 * line;
-                let per_column = if one_column {
-                    rows.len().max(1)
-                } else {
-                    rows_per_column(height / k)
-                };
+                // As many columns as the height needs, or the width has room for.
+                let needed = rows.len().div_ceil(rows_per_column(height / k)).max(1);
+                let roomy = ((width / (104.0 * k)).floor() as usize).clamp(1, rows.len().max(1));
+                let per_column = rows.len().div_ceil(needed.max(roomy)).max(1);
                 let columns = rows.len().div_ceil(per_column).max(1);
                 // Columns keep a gap, or one's number runs into the next one's name.
                 let gutter = if columns > 1 { 10.0 * k } else { 0.0 };
                 let step = (width + gutter) / columns as f32;
                 let column = step - gutter;
-                pen.centred(name, width / 2.0, line / 2.0, width, style.dim, 10.0 * k);
+                pen.origin.y += ((height - (per_column + 1) as f32 * line) / 2.0).max(0.0);
+                pen.centred(&tag, width / 2.0, line / 2.0, width, tag_color, 10.0 * k);
                 for (index, (label, value)) in rows.iter().enumerate() {
                     let left = (index / per_column) as f32 * step;
                     let y = line * ((index % per_column) as f32 + 1.5);
@@ -546,9 +914,88 @@ impl<Message> canvas::Program<Message> for Drawn<'_> {
     }
 }
 
+fn dial_width(side: f32, k: f32) -> f32 {
+    (side / 14.0).clamp(3.0 * k, 7.0 * k)
+}
+
+const GLITCH_RED: Color = Color::from_rgb(1.0, 0.16, 0.43);
+
+/// The Cyberpunk plate on its own, to sit behind a card made of widgets.
+struct Plate<'a>(&'a Style, f32);
+
+pub fn plate<'a, M: 'a>(style: &'a Style, k: f32, width: f32, height: f32) -> Element<'a, M> {
+    canvas(Plate(style, k)).width(width).height(height).into()
+}
+
+impl<M> canvas::Program<M> for Plate<'_> {
+    type State = ();
+
+    fn draw(
+        &self,
+        _state: &(),
+        renderer: &Renderer,
+        _theme: &Theme,
+        bounds: Rectangle,
+        _cursor: mouse::Cursor,
+    ) -> Vec<canvas::Geometry> {
+        let mut frame = canvas::Frame::new(renderer, bounds.size());
+        cyber_panel(&mut frame, self.0, bounds.width, bounds.height, self.1);
+        vec![frame.into_geometry()]
+    }
+}
+
+/// A plate with two corners cut off, a warning-yellow tab, hazard slashes and a
+/// corner bracket.
+fn cyber_panel(frame: &mut canvas::Frame, style: &Style, width: f32, height: f32, k: f32) {
+    let cut = (10.0 * k).min(width / 4.0).min(height / 4.0);
+    let polygon = |points: &[(f32, f32)]| {
+        canvas::Path::new(|path| {
+            path.move_to(Point::new(points[0].0, points[0].1));
+            for (x, y) in &points[1..] {
+                path.line_to(Point::new(*x, *y));
+            }
+            path.close();
+        })
+    };
+    let plate = polygon(&[
+        (0.0, 0.0),
+        (width - cut, 0.0),
+        (width, cut),
+        (width, height),
+        (cut, height),
+        (0.0, height - cut),
+    ]);
+    frame.fill(&plate, style.panel);
+
+    let yellow = style.border;
+    let tab = width * 0.34;
+    frame.fill(&polygon(&[(0.0, 0.0), (tab, 0.0), (tab - 3.0 * k, 3.0 * k), (0.0, 3.0 * k)]), yellow);
+    // Three slanted slashes by the cut corner.
+    for n in 0..3 {
+        let x = width - cut - 5.0 * k - n as f32 * 5.0 * k;
+        let slash = polygon(&[
+            (x, 1.0 * k),
+            (x + 2.5 * k, 1.0 * k),
+            (x - 1.0 * k, 5.0 * k),
+            (x - 3.5 * k, 5.0 * k),
+        ]);
+        frame.fill(&slash, Color { a: 0.75, ..yellow });
+    }
+    let cyan = style.arc_from;
+    let long = 12.0 * k;
+    frame.fill_rectangle(Point::new(width - 1.5 * k, height - long), Size::new(1.5 * k, long), cyan);
+    frame.fill_rectangle(Point::new(width - long, height - 1.5 * k), Size::new(long, 1.5 * k), cyan);
+    frame.fill_rectangle(
+        Point::new(0.0, height * 0.3),
+        Size::new(1.5 * k, height * 0.22),
+        Color { a: 0.8, ..GLITCH_RED },
+    );
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::controls::{self, FanButtons, Item};
     use edgemon_core::sensors::{Mock, Sensors};
 
     fn names(panels: &[Panel]) -> Vec<&str> {
@@ -577,24 +1024,67 @@ mod tests {
         assert!(!available(Card::Fans, &empty));
     }
 
+    fn all(reading: &Reading) -> Vec<Panel> {
+        panels(reading, &Config::default(), Some(&edgemon_core::media::mock()))
+    }
+
     #[test]
     fn everything_fits_however_little_room_there_is() {
         let reading = Mock::default().read(true);
-        let all = panels(&reading, &Config::default(), Some(&edgemon_core::media::mock()));
-        for inside in [64.0, 88.0, 132.0] {
+        for cross in [64.0, 88.0, 132.0, 202.0, 272.0] {
             for vertical in [true, false] {
-                let lengths: Vec<f32> = all
-                    .iter()
-                    .map(|p| p.size(inside, vertical))
-                    .map(|(w, h)| if vertical { h } else { w })
-                    .collect();
-                for room in [400.0, 1440.0, 3440.0] {
-                    let k = fit(&lengths, room, 30.0);
-                    let used: f32 = lengths.iter().map(|l| l * k + GAP).sum::<f32>() + 30.0;
-                    assert!(k <= 1.0 && used <= room + 0.5, "{used} in {room}");
+                for room in [300.0, 700.0, 1440.0, 3440.0] {
+                    let grid = grid(all(&reading), cross, room, vertical);
+                    let used = grid.length(vertical);
+                    assert!(grid.scale <= MAX_SCALE && used <= room + 0.5, "{used} in {room}");
+                    for lane in &grid.lanes {
+                        let wide: f32 =
+                            lane.iter().map(|c| if vertical { c.width } else { c.height }).sum();
+                        assert!(wide + GAP * (lane.len() - 1) as f32 <= cross + 0.5);
+                    }
+                    let shown: usize = grid.lanes.iter().map(Vec::len).sum();
+                    assert_eq!(shown, all(&reading).len(), "a card went missing");
                 }
             }
         }
+    }
+
+    #[test]
+    fn a_few_cards_grow_to_fill_the_space() {
+        let reading = Mock::default().read(true);
+        let mut config = Config { cards: vec![Card::Cpu, Card::Gpu], ..Config::default() };
+        let scale = |config: &Config| {
+            grid(panels(&reading, config, None), 202.0, 700.0, true).scale
+        };
+        assert!(scale(&config) > 1.3);
+        config.details = false;
+        assert!(grid(panels(&reading, &config, None), 202.0, 700.0, true)
+            .lanes
+            .iter()
+            .flatten()
+            .all(|cell| matches!(&cell.panel.body, Body::Gauge { lines, .. } if lines.is_empty())));
+    }
+
+    #[test]
+    fn a_wide_strip_uses_columns() {
+        let reading = Mock::default().read(true);
+        let widest = |cross| {
+            let grid = grid(all(&reading), cross, 700.0, true);
+            (grid.lanes.iter().map(Vec::len).max().unwrap(), grid.scale)
+        };
+        assert_eq!(widest(64.0).0, 1);
+        assert!(widest(202.0).0 >= 2);
+        assert!(widest(272.0).1 > widest(64.0).1, "more room, bigger text");
+    }
+
+    #[test]
+    fn wide_cards_do_not_leave_holes() {
+        let reading = Mock::default().read(true);
+        let lanes = group(all(&reading), 2);
+        assert_eq!(lanes[0][0].name, "Clock");
+        let sizes: Vec<usize> = lanes.iter().map(Vec::len).collect();
+        // Clock and music alone, then the dials in pairs.
+        assert_eq!(&sizes[..4], [1, 1, 2, 2]);
     }
 
     #[test]
@@ -604,12 +1094,21 @@ mod tests {
             Body::Gauge { fill, value, lines } => (value, fill, lines),
             _ => panic!("expected a gauge"),
         };
-        let temp = shown(processor("CPU", &p, Dial::Temp));
+        let temp = shown(processor(Card::Cpu, &p, Dial::Temp));
         assert_eq!(temp, ("61°".into(), 61.0, vec!["7% load".to_string()]));
-        let load = shown(processor("CPU", &p, Dial::Load));
+        let load = shown(processor(Card::Cpu, &p, Dial::Load));
         assert_eq!(load, ("7%".into(), 7.0, vec!["61 °C".to_string()]));
         let none = Processor { temp_c: None, ..p };
-        assert_eq!(shown(processor("CPU", &none, Dial::Temp)).0, "7%");
+        assert_eq!(shown(processor(Card::Cpu, &none, Dial::Temp)).0, "7%");
+        let fast = Processor { clock_mhz: Some(4500.0), power_w: Some(90.0), ..p };
+        let clock = processor(Card::Cpu, &fast, Dial::Clock);
+        assert_eq!(clock.name, "CPU GHz");
+        assert_eq!(shown(clock).0, "4.50");
+        assert_eq!(shown(processor(Card::Cpu, &fast, Dial::Power)).0, "90");
+        let ram = Memory { used: 1 << 30, total: 4 << 30, temp_c: Some(41.0), clock_mhz: None };
+        let (value, _, lines) = shown(memory(&ram, Dial::Temp));
+        assert_eq!(value, "41°");
+        assert_eq!(lines, ["25% used", "1.0 GiB", "of 4.0 GiB"]);
     }
 
     #[test]
@@ -623,7 +1122,53 @@ mod tests {
         }
     }
 
-    /// Draws every theme to PNG files without opening a window. Run with:
+    /// The whole strip as the app lays it out.
+    fn strip<'a>(
+        style: &'a Style,
+        reading: &Reading,
+        art: Option<&Handle>,
+        (cross, along): (f32, f32),
+        vertical: bool,
+        menu: bool,
+    ) -> Element<'a, ()> {
+        let fans = Some(FanButtons {
+            label: "Boost".into(),
+            auto: false,
+            boost: (),
+            toggle_auto: (),
+        });
+        let room = along - controls::bar_length(true, vertical) - GAP;
+        let bar = controls::bar(style, fans, menu, (), cross, vertical);
+        let body: Element<'a, ()> = if menu {
+            let labels = ["Cards", "Cyberpunk", "Edge", "Pinned", "Space on", "Size", "Screen", "Quit"];
+            let items = labels
+                .map(|label| Item { label: label.into(), on: true, message: (), extra: None });
+            controls::menu(style, items.into(), 10_000.0, (cross, room), vertical, 1.0)
+        } else {
+            view(grid(all(reading), cross, room, vertical), style, art, vertical, |_| (), |_| ())
+        };
+        let body = iced::widget::container(body);
+        let background = style.background;
+        let content: Element<'a, ()> = if vertical {
+            Column::new()
+                .push(body.center_x(cross).height(room))
+                .push(bar)
+                .spacing(GAP)
+                .into()
+        } else {
+            Row::new()
+                .push(body.center_y(cross).width(room))
+                .push(bar)
+                .spacing(GAP)
+                .into()
+        };
+        iced::widget::container(content)
+            .padding(4)
+            .style(move |_| background.into())
+            .into()
+    }
+
+    /// Draws strips to PNG files without opening a window. Run with:
     /// EDGEMON_SNAPSHOTS=/some/folder cargo test -p edgemon-native snapshots
     #[test]
     fn snapshots() {
@@ -631,81 +1176,59 @@ mod tests {
             return;
         };
         let mut reading = Mock::default().read(true);
-        // As many fans as a full motherboard shows.
-        for n in 2..=7 {
-            reading.fans.push(edgemon_core::sensors::Fan { name: format!("Fan {n}"), rpm: 1450 });
-        }
+        reading.fans.push(edgemon_core::sensors::Fan { name: "Fan 2".into(), rpm: 1450 });
+        reading.fans.push(edgemon_core::sensors::Fan { name: "Fan 3".into(), rpm: 1450 });
         let styles: Vec<Style> = edgemon_core::theme::all().iter().map(Style::new).collect();
         let song = edgemon_core::media::mock();
         let art = song.art.as_ref().map(|a| Handle::from_rgba(a.width, a.height, a.pixels.to_vec()));
-        for vertical in [true, false] {
-            for inside in [64.0, 88.0, 132.0] {
-                let mut strips = Vec::new();
-                for style in &styles {
-                    let mut config = Config::default();
-                    if !vertical {
-                        config.cards.truncate(10);
-                    }
-                    let drawn = panels(&reading, &config, Some(&song)).into_iter().map(|panel| {
-                        view(panel, 1.0, style, art.as_ref(), inside, vertical, |_| ())
-                    });
-                    let background = style.background;
-                    let strip: iced::Element<()> = if vertical {
-                        iced::widget::Column::with_children(drawn).spacing(GAP).into()
-                    } else {
-                        iced::widget::Row::with_children(drawn).spacing(GAP).into()
-                    };
-                    strips.push(iced::Element::from(
-                        iced::widget::container(strip)
-                            .padding(4)
-                            .style(move |_| background.into()),
-                    ));
-                }
-                let (page, size): (iced::Element<()>, Size) = if vertical {
-                    let width = 6.0 * (inside + 8.0) + 50.0;
-                    let page = iced::widget::Row::with_children(strips).spacing(10);
-                    (page.into(), Size::new(width, 1440.0))
-                } else {
-                    let height = 6.0 * (inside + 8.0) + 50.0;
-                    let page = iced::widget::Column::with_children(strips).spacing(10);
-                    (page.into(), Size::new(1500.0, height))
-                };
-                let way = if vertical { "side" } else { "top" };
-                let file = std::path::Path::new(&folder).join(format!("{way}-{inside}.png"));
-                let mut screen =
-                    iced_test::Simulator::with_size(iced::Settings::default(), size, page);
-                let shot = screen.snapshot(&Theme::Dark).expect("drawing");
-                assert!(shot.matches_image(file).expect("saving"));
-            }
-        }
-    }
-
-    /// The media card with nothing playing, and playing without a picture.
-    #[test]
-    fn media_snapshots() {
-        let Some(folder) = std::env::var_os("EDGEMON_SNAPSHOTS") else {
-            return;
-        };
-        let style = Style::new(&edgemon_core::theme::all()[0]);
-        let config = Config { cards: vec![Card::Media], ..Config::default() };
-        let song = edgemon_core::media::mock();
-        let states = [None, Some(&song)];
-        for vertical in [true, false] {
-            let cards = [64.0, 88.0, 132.0].into_iter().flat_map(|inside| {
-                states.map(|playing| {
-                    let panel = panels(&Reading::default(), &config, playing).remove(0);
-                    view::<()>(panel, 1.0, &style, None, inside, vertical, |_| ())
-                })
-            });
-            let page: Element<()> =
-                iced::widget::Row::with_children(cards).spacing(10).padding(6).into();
-            let way = if vertical { "side" } else { "top" };
-            let file = std::path::Path::new(&folder).join(format!("media-{way}.png"));
-            let mut screen =
-                iced_test::Simulator::with_size(iced::Settings::default(), Size::new(900.0, 220.0), page);
+        let art = art.as_ref();
+        let save = |name: String, page: Element<'_, ()>, size: Size| {
+            let file = std::path::Path::new(&folder).join(name);
+            let mut screen = iced_test::Simulator::with_size(iced::Settings::default(), size, page);
             let shot = screen.snapshot(&Theme::Dark).expect("drawing");
             assert!(shot.matches_image(file).expect("saving"));
+        };
+        // Four cards, as set up on the stream screen: with details and without.
+        let few = |details| Config {
+            cards: vec![Card::Clock, Card::Media, Card::Cpu, Card::Gpu],
+            details,
+            ..Config::default()
+        };
+        let sets = [few(true), few(false)].into_iter().flat_map(|config| {
+            [96.0_f32, 140.0, 210.0, 280.0].map(|width| (config.clone(), width))
+        });
+        let strips = sets.map(|(config, width)| {
+            let (cross, room) = (width - 8.0, 792.0 - controls::bar_length(false, true) - GAP);
+            let panels = panels(&reading, &config, Some(&song));
+            let cards =
+                view::<()>(grid(panels, cross, room, true), &styles[1], art, true, |_| (), |_| ());
+            let background = styles[1].background;
+            iced::widget::container(cards)
+                .padding(4)
+                .width(width)
+                .height(800.0)
+                .style(move |_| background.into())
+                .into()
+        });
+        let page = Row::with_children(strips).spacing(10);
+        save("few.png".into(), page.into(), Size::new(1530.0, 800.0));
+        // Side strips at the sizes on offer, on a screen 800 points high.
+        for (name, at) in [("neon", 0), ("cyber", 1), ("amber", 4)] {
+            let style = &styles[at];
+            let strips = [72.0, 96.0, 140.0, 210.0, 280.0].map(|width| {
+                strip(style, &reading, art, (width - 8.0, 792.0), true, false)
+            });
+            let menu = strip(style, &reading, art, (132.0, 792.0), true, true);
+            let page = Row::with_children(strips).push(menu).spacing(10);
+            save(format!("side-{name}.png"), page.into(), Size::new(1010.0, 800.0));
         }
+        let strips = styles.iter().take(2).flat_map(|style| {
+            [96.0, 140.0, 210.0].map(|height| {
+                strip(style, &reading, art, (height - 8.0, 1415.0), false, false)
+            })
+        });
+        let page = Column::with_children(strips).spacing(10);
+        save("top.png".into(), page.into(), Size::new(1423.0, 940.0));
     }
 
     #[test]

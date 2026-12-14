@@ -3,7 +3,7 @@
 use std::path::PathBuf;
 
 use crate::command::Command;
-use crate::config::{Config, THICKNESS};
+use crate::config::{Card, Config, Dial, THICKNESS};
 
 /// What the build has to do with its window after a command.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -35,6 +35,16 @@ impl Controller {
         let path = Config::path(variant);
         let config = path.as_deref().map(Config::load).unwrap_or_default();
         Self::new(config, path)
+    }
+
+    /// Stepping a dial needs to know which readings exist, so the app works
+    /// out the next one and sets it here.
+    pub fn set_dial(&mut self, card: Card, dial: Dial) {
+        let before = self.config.clone();
+        self.config.set_dial(card, dial);
+        if self.config != before {
+            self.save();
+        }
     }
 
     /// `screens` lists the monitor names the desktop reports.
@@ -69,8 +79,7 @@ impl Controller {
                     .map_or(0, |index| (index + 1) % screens.len());
                 self.config.monitor = Some(screens[next].clone());
             }
-            Command::CpuDial => self.config.cpu_dial = self.config.cpu_dial.other(),
-            Command::GpuDial => self.config.gpu_dial = self.config.gpu_dial.other(),
+            Command::Details => self.config.details = !self.config.details,
             Command::FanAuto => self.config.fan_auto = !self.config.fan_auto,
             Command::ToggleCard(card) => {
                 let cards = &mut self.config.cards;
@@ -105,8 +114,8 @@ impl Controller {
         // Themes, dials and cards only change what is drawn, so the window can stay.
         if matches!(
             command,
-            Command::CpuDial
-                | Command::GpuDial
+            Command::Details
+                | Command::FanAuto
                 | Command::ToggleCard(_)
                 | Command::CardUp(_)
                 | Command::NextTheme
@@ -167,11 +176,13 @@ mod tests {
     }
 
     #[test]
-    fn dials_start_on_temperature_and_swap_without_reopening() {
+    fn processor_dials_start_on_temperature_and_memory_on_use() {
         let mut c = controller();
         assert_eq!((c.config.cpu_dial, c.config.gpu_dial), (Dial::Temp, Dial::Temp));
-        assert_eq!(c.apply(Command::CpuDial, &[]), Effect::Nothing);
-        assert_eq!((c.config.cpu_dial, c.config.gpu_dial), (Dial::Load, Dial::Temp));
+        assert_eq!(c.config.dial(Card::Ram), Some(Dial::Load));
+        c.set_dial(Card::Ram, Dial::Temp);
+        assert_eq!(c.config.dial(Card::Ram), Some(Dial::Temp));
+        assert_eq!(c.config.dial(Card::Clock), None);
     }
 
     #[test]
@@ -201,13 +212,13 @@ mod tests {
     #[test]
     fn size_cycles_through_the_presets() {
         let mut c = controller();
-        let sizes: Vec<u32> = (0..3)
+        let sizes: Vec<u32> = (0..5)
             .map(|_| {
                 c.apply(Command::NextSize, &[]);
                 c.config.thickness
             })
             .collect();
-        assert_eq!(sizes, [140, 72, 96]);
+        assert_eq!(sizes, [140, 210, 280, 72, 96]);
     }
 
     #[test]

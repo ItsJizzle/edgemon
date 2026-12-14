@@ -3,7 +3,8 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 /// Thickness presets, in screen points.
-pub const THICKNESS: [u32; 3] = [72, 96, 140];
+/// The wider ones have room for two or three columns of cards.
+pub const THICKNESS: [u32; 5] = [72, 96, 140, 210, 280];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -110,21 +111,19 @@ impl Card {
 pub enum Dial {
     #[default]
     Temp,
+    /// How busy a processor is, or how full a memory or drive is.
     Load,
+    Clock,
+    Power,
 }
 
 impl Dial {
-    pub fn other(self) -> Self {
-        match self {
-            Self::Temp => Self::Load,
-            Self::Load => Self::Temp,
-        }
-    }
-
     pub fn name(self) -> &'static str {
         match self {
             Self::Temp => "temp",
             Self::Load => "load",
+            Self::Clock => "clock",
+            Self::Power => "power",
         }
     }
 }
@@ -142,6 +141,11 @@ pub struct Config {
     pub monitor: Option<String>,
     pub cpu_dial: Dial,
     pub gpu_dial: Dial,
+    pub ram_dial: Dial,
+    pub vram_dial: Dial,
+    pub disk_dial: Dial,
+    /// Lines of extra readings on the dial cards. Off shows the dials alone.
+    pub details: bool,
     /// How long the Boost button lasts.
     pub boost_minutes: u64,
     /// Boost by itself while the CPU or GPU is hot.
@@ -156,6 +160,31 @@ pub struct Config {
     pub theme: String,
 }
 
+impl Config {
+    /// What the dial on this card shows. `None` for cards without a dial.
+    pub fn dial(&self, card: Card) -> Option<Dial> {
+        Some(match card {
+            Card::Cpu => self.cpu_dial,
+            Card::Gpu => self.gpu_dial,
+            Card::Ram => self.ram_dial,
+            Card::Vram => self.vram_dial,
+            Card::Disk => self.disk_dial,
+            _ => return None,
+        })
+    }
+
+    pub fn set_dial(&mut self, card: Card, dial: Dial) {
+        match card {
+            Card::Cpu => self.cpu_dial = dial,
+            Card::Gpu => self.gpu_dial = dial,
+            Card::Ram => self.ram_dial = dial,
+            Card::Vram => self.vram_dial = dial,
+            Card::Disk => self.disk_dial = dial,
+            _ => {}
+        }
+    }
+}
+
 impl Default for Config {
     fn default() -> Self {
         Self {
@@ -166,6 +195,10 @@ impl Default for Config {
             monitor: None,
             cpu_dial: Dial::default(),
             gpu_dial: Dial::default(),
+            details: true,
+            ram_dial: Dial::Load,
+            vram_dial: Dial::Load,
+            disk_dial: Dial::Load,
             boost_minutes: 10,
             fan_auto: false,
             fan_watch: Dial::Temp,

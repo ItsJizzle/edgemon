@@ -9,8 +9,8 @@ use edgemon_core::sensors::{self, Reading, Sensors};
 use edgemon_core::{Command, Controller, Edge, Effect};
 use futures::channel::mpsc::{unbounded, UnboundedReceiver};
 use futures::{Stream, StreamExt};
-use iced::widget::{button, container, image, responsive, text, Column, Row};
-use iced::{window, Alignment, Border, Color, Element, Length, Size, Subscription, Task, Theme};
+use iced::widget::{container, image, responsive, Column, Row};
+use iced::{window, Alignment, Color, Element, Length, Size, Subscription, Task};
 use iced_exwlshell::actions::IcedXdgWindowSettings;
 use iced_exwlshell::daemon;
 use iced_exwlshell::reexport::{
@@ -21,6 +21,7 @@ use iced_exwlshell::to_layer_message;
 use iced_wayland_subscriber::shell::{self, ShellEvent, ShellReceiver};
 
 use crate::cards::{self, Style, GAP};
+use crate::controls::{self, FanButtons, Item};
 
 const VARIANT: &str = "native";
 const APP_ID: &str = "app.edgemon.Native";
@@ -54,6 +55,8 @@ fn commands() -> impl Stream<Item = Message> {
 #[derive(Debug, Clone)]
 enum Message {
     Tick,
+    /// Another step of the menu flying in.
+    Frame,
     Menu(Menu),
     Command(Command),
     Playing(Option<Playing>),
@@ -71,6 +74,12 @@ enum Menu {
     Main,
     /// Choosing which cards to show, and their order.
     Cards,
+    /// What each dial shows.
+    Dials,
+    /// Theme and size.
+    Look,
+    /// Where the strip sits.
+    Window,
 }
 
 struct App {
@@ -90,6 +99,9 @@ struct App {
     /// `None` until the user has given EdgeMon a CoolerControl token.
     fans: Option<coolercontrol::Remote>,
     fan_state: FanState,
+    menu_opened: Instant,
+    /// Flips on every change, to have the whole strip painted again.
+    repaint: bool,
 }
 
 pub fn run() -> Result<(), iced_exwlshell::Error> {
@@ -136,7 +148,7 @@ pub fn run() -> Result<(), iced_exwlshell::Error> {
     )
     .subscription(App::subscription)
     .style(|app: &App, _theme| iced::theme::Style {
-        background_color: app.look().background,
+        background_color: app.background(),
         text_color: app.look().text,
     })
     .wl_settings(ExWlSettings {
@@ -173,6 +185,8 @@ impl App {
             art: None,
             fans,
             fan_state: FanState::default(),
+            menu_opened: Instant::now(),
+            repaint: false,
         };
         app.send_fan_rule();
         if mock {
@@ -193,6 +207,17 @@ impl App {
             .iter()
             .find(|style| style.id == *id)
             .unwrap_or(&self.styles[0])
+    }
+
+    /// The drawing library repaints only what changed, and at fractional screen
+    /// scales (135 % and the like) that leaves seams and flashing edges. A change
+    /// of background, too small to see, makes it paint everything.
+    fn background(&self) -> Color {
+        let mut color = self.look().background;
+        if self.repaint {
+            color.b += if color.b < 0.5 { 1.0 / 255.0 } else { -1.0 / 255.0 };
+        }
+        color
     }
 
     /// Docked: a layer-shell surface. Floating: an ordinary window.
@@ -274,8 +299,8 @@ impl App {
             .into_iter()
             .flatten()
             .filter_map(|p| match watch {
-                Dial::Temp => p.temp_c,
                 Dial::Load => Some(p.load),
+                _ => p.temp_c,
             })
             .reduce(f32::max);
         fans.reading(value);
@@ -313,13 +338,17 @@ impl App {
     }
 
     fn update(&mut self, message: Message) -> Task<Message> {
+        self.repaint = !self.repaint;
         match message {
             Message::Tick => {
                 self.reading = self.read();
                 self.report_to_fans();
             }
             Message::Fans(state) => self.fan_state = state,
-            Message::Menu(page) => self.menu = page,
+            Message::Menu(page) => {
+                self.menu = page;
+                self.menu_opened = Instant::now();
+            }
             Message::Playing(playing) => self.show_playing(playing),
             Message::Media(control) => match &self.player {
                 Some(player) => player.control(control),
@@ -331,6 +360,14 @@ impl App {
                 }
                 None => {}
             },
+            Message::Command(Command::Dial(card)) => {
+                let options = cards::dial_options(card, &self.reading);
+                if let (Some(now), false) = (self.controller.config.dial(card), options.is_empty())
+                {
+                    let next = options.iter().position(|d| *d == now).map_or(0, |at| at + 1);
+                    self.controller.set_dial(card, options[next % options.len()]);
+                }
+            }
             Message::Command(Command::Boost) => {
                 if let Some(fans) = &self.fans {
                     let minutes = self.controller.config.boost_minutes.clamp(1, 120);
@@ -396,6 +433,10 @@ impl App {
                 _ => None,
             }),
         ];
+        // Only while the menu is arriving, so an idle strip costs nothing.
+        if self.window.is_some() && self.menu_moving() {
+            all.push(iced::time::every(Duration::from_millis(16)).map(|_| Message::Frame));
+        }
         // Hidden means no timer, so no readings and no redraws.
         if self.window.is_some() {
             all.push(iced::time::every(Duration::from_secs(1)).map(|_| Message::Tick));
@@ -415,139 +456,159 @@ impl App {
             .into()
     }
 
+    /// The cards (or the menu), with the fan and menu buttons pinned at the end.
     fn strip(&self, size: Size) -> Element<'_, Message> {
         let config = &self.controller.config;
         let vertical = config.edge.is_vertical();
-        let inside = config.thickness.saturating_sub(8) as f32;
-
-        let items = match self.menu {
-            Menu::Closed => self.card_items(size, inside, vertical),
-            Menu::Main => self.main_menu(),
-            Menu::Cards => self.card_menu(inside, vertical),
-        };
-        let content: Element<'_, Message> = if vertical {
-            Column::with_children(items).spacing(GAP).align_x(Alignment::Center).into()
-        } else {
-            Row::with_children(items).spacing(GAP).align_y(Alignment::Center).into()
-        };
-        container(content)
-            .width(Length::Fill)
-            .height(Length::Fill)
-            .center_x(Length::Fill)
-            .into()
-    }
-
-    /// The cards, shrunk if need be so that none is cut off.
-    fn card_items(&self, size: Size, inside: f32, vertical: bool) -> Vec<Element<'_, Message>> {
-        let panels =
-            cards::panels(&self.reading, &self.controller.config, self.playing.as_ref());
-        let lengths: Vec<f32> = panels
-            .iter()
-            .map(|panel| panel.size(inside, vertical))
-            .map(|(width, height)| if vertical { height } else { width })
-            .collect();
-        let (available, button) =
-            if vertical { (size.height, BUTTON_HEIGHT) } else { (size.width, BUTTON_WIDTH) };
-        let ready = self.fan_state.ready;
-        let buttons = if ready { 2.0 * button + GAP } else { button };
-        let scale = cards::fit(&lengths, available, buttons);
-
-        let mut items: Vec<Element<'_, Message>> = Vec::new();
-        let art = self.art.as_ref().map(|(_, handle)| handle);
-        for panel in panels {
-            let card =
-                cards::view(panel, scale, self.look(), art, inside, vertical, Message::Media);
-            items.push(card);
-        }
-        if ready {
-            let press = Message::Command(Command::Boost);
-            items.push(menu_button(self.look(), self.boost_label(), press));
-        }
-        items.push(menu_button(self.look(), "Menu", Message::Menu(Menu::Main)));
-        items
-    }
-
-    fn main_menu(&self) -> Vec<Element<'_, Message>> {
+        let cross = config.thickness.saturating_sub(8) as f32;
         let look = self.look();
+
+        let fans = self.fan_state.ready.then(|| FanButtons {
+            label: self.boost_label(),
+            auto: config.fan_auto,
+            boost: Message::Command(Command::Boost),
+            toggle_auto: Message::Command(Command::FanAuto),
+        });
+        let along = if vertical { size.height } else { size.width };
+        let room = along - controls::bar_length(fans.is_some(), vertical) - GAP;
+        let open = self.menu != Menu::Closed;
+        let toggle = Message::Menu(if open { Menu::Closed } else { Menu::Main });
+        let bar = controls::bar(look, fans, open, toggle, cross, vertical);
+
+        let body: Element<'_, Message> = if open {
+            let items = self.menu_items(vertical);
+            let elapsed = self.menu_opened.elapsed().as_secs_f32() * 1000.0;
+            // Buttons come in from the screen edge the strip is on.
+            let from = if matches!(config.edge, Edge::Left | Edge::Top) { -1.0 } else { 1.0 };
+            controls::menu(look, items, elapsed, (cross, room), vertical, from)
+        } else {
+            let panels = cards::panels(&self.reading, config, self.playing.as_ref());
+            let grid = cards::grid(panels, cross, room, vertical);
+            let art = self.art.as_ref().map(|(_, handle)| handle);
+            let dial = |card| Message::Command(Command::Dial(card));
+            cards::view(grid, look, art, vertical, Message::Media, dial)
+        };
+
+        let body = container(body).width(Length::Fill).height(Length::Fill);
+        if vertical {
+            Column::new()
+                .push(body.center_x(Length::Fill))
+                .push(bar)
+                .spacing(GAP)
+                .width(Length::Fill)
+                .align_x(Alignment::Center)
+                .into()
+        } else {
+            Row::new()
+                .push(body.center_y(Length::Fill))
+                .push(bar)
+                .spacing(GAP)
+                .height(Length::Fill)
+                .align_y(Alignment::Center)
+                .into()
+        }
+    }
+
+    /// The buttons on the page that is open. Each sub-page starts with Back.
+    fn menu_items(&self, vertical: bool) -> Vec<Item<Message>> {
         let config = &self.controller.config;
         let command = Message::Command;
-        let mut labels = vec![
-            ("Back", Message::Menu(Menu::Closed)),
-            ("Cards", Message::Menu(Menu::Cards)),
-            (look.name.as_str(), command(Command::NextTheme)),
-            ("Edge", command(Command::NextEdge)),
-            (if config.pinned { "Pinned" } else { "Float" }, command(Command::TogglePin)),
-            (
-                if config.reserve { "Space on" } else { "Space off" },
-                command(Command::ToggleReserve),
-            ),
-            ("Size", command(Command::NextSize)),
-            ("Screen", command(Command::NextScreen)),
-            (dial_label("CPU", config.cpu_dial), command(Command::CpuDial)),
-            (dial_label("GPU", config.gpu_dial), command(Command::GpuDial)),
-            ("Hide", command(Command::Hide)),
-            ("Quit", command(Command::Quit)),
-        ];
-        if self.fans.is_some() {
-            let auto = if config.fan_auto { "Auto fans" } else { "Auto off" };
-            labels.insert(labels.len() - 2, (auto, command(Command::FanAuto)));
-        }
-        labels.into_iter().map(|(label, message)| menu_button(look, label, message)).collect()
+        let page = |label: &str, menu| (label.to_string(), Message::Menu(menu));
+        let button = |label: &str, c: Command| (label.to_string(), command(c));
+        let back = page("Back", Menu::Main);
+        let buttons = match self.menu {
+            Menu::Closed => Vec::new(),
+            Menu::Cards => return self.card_menu(vertical),
+            Menu::Main => vec![
+                page("Cards", Menu::Cards),
+                page("Dials", Menu::Dials),
+                page("Look", Menu::Look),
+                page("Window", Menu::Window),
+                button("Quit", Command::Quit),
+            ],
+            Menu::Dials => {
+                let details = if config.details { "Details on" } else { "Dials only" };
+                let mut buttons = vec![back, button(details, Command::Details)];
+                // One button for each dial card on show that has a choice.
+                for card in &config.cards {
+                    let options = cards::dial_options(*card, &self.reading);
+                    if let Some(dial) = config.dial(*card).filter(|_| options.len() > 1) {
+                        let shown = if options.contains(&dial) { dial } else { options[0] };
+                        buttons.push((dial_label(*card, shown), command(Command::Dial(*card))));
+                    }
+                }
+                buttons
+            }
+            Menu::Look => vec![
+                back,
+                button(&self.look().name, Command::NextTheme),
+                button("Size", Command::NextSize),
+            ],
+            Menu::Window => vec![
+                back,
+                button("Edge", Command::NextEdge),
+                button(if config.pinned { "Pinned" } else { "Float" }, Command::TogglePin),
+                button(
+                    if config.reserve { "Space on" } else { "Space off" },
+                    Command::ToggleReserve,
+                ),
+                button("Screen", Command::NextScreen),
+                button("Hide", Command::Hide),
+            ],
+        };
+        buttons
+            .into_iter()
+            .map(|(label, message)| Item { label, on: true, message, extra: None })
+            .collect()
     }
 
     /// Shown cards first, in their order, then the hidden ones. Each has a
-    /// button to show or hide it, and shown ones an arrow to move it earlier.
-    fn card_menu(&self, inside: f32, vertical: bool) -> Vec<Element<'_, Message>> {
-        let look = self.look();
+    /// button to show or hide it, and an arrow to move it earlier.
+    fn card_menu(&self, vertical: bool) -> Vec<Item<Message>> {
         let shown = &self.controller.config.cards;
         let hidden = Card::ALL.iter().filter(|card| !shown.contains(card));
-        let mut items = vec![menu_button(look, "Back", Message::Menu(Menu::Main))];
+        let mut items = vec![Item {
+            label: "Back".into(),
+            on: true,
+            message: Message::Menu(Menu::Main),
+            extra: None,
+        }];
         for card in shown.iter().chain(hidden).copied() {
             if !cards::available(card, &self.reading) {
                 continue;
             }
-            let on = shown.contains(&card);
-            let toggle = card_button(look, card_label(card), on, Command::ToggleCard(card));
-            let earlier = card_button(look, if vertical { "↑" } else { "←" }, on, Command::CardUp(card));
-            items.push(if vertical {
-                Row::new()
-                    .push(container(toggle).width(Length::Fixed(inside - 18.0)))
-                    .push(container(earlier).width(Length::Fixed(16.0)))
-                    .spacing(2)
-                    .into()
-            } else {
-                Column::new()
-                    .push(toggle)
-                    .push(earlier)
-                    .width(Length::Fixed(50.0))
-                    .spacing(2)
-                    .into()
+            let arrow = if vertical { "↑" } else { "←" };
+            items.push(Item {
+                label: card_label(card).into(),
+                on: shown.contains(&card),
+                message: Message::Command(Command::ToggleCard(card)),
+                extra: Some((arrow, Message::Command(Command::CardUp(card)))),
             });
         }
         items
     }
+
+    /// True while menu buttons are still flying in.
+    fn menu_moving(&self) -> bool {
+        if self.menu == Menu::Closed {
+            return false;
+        }
+        let items = self.menu_items(self.controller.config.edge.is_vertical()).len();
+        self.menu_opened.elapsed().as_secs_f32() * 1000.0 < controls::arrival(items) + 50.0
+    }
 }
 
-/// Room to allow for the Menu button under or beside the cards.
-const BUTTON_HEIGHT: f32 = 24.0;
-const BUTTON_WIDTH: f32 = 62.0;
-
-/// The size of the floating window: long enough for the cards and the menu.
+/// The size of the floating window: long enough for the cards and the buttons.
 fn float_size(config: &Config, reading: &Reading, playing: Option<&Playing>) -> (u32, u32) {
     let vertical = config.edge.is_vertical();
-    let inside = config.thickness.saturating_sub(8) as f32;
-    let cards: f32 = cards::panels(reading, config, playing)
-        .iter()
-        .map(|panel| panel.size(inside, vertical))
-        .map(|(width, height)| GAP + if vertical { height } else { width })
-        .sum();
+    let cross = config.thickness.saturating_sub(8) as f32;
+    let panels = cards::panels(reading, config, playing);
+    let cards = cards::grid(panels, cross, f32::MAX, vertical).length(vertical);
+    let length = cards + controls::bar_length(true, vertical) + GAP + 8.0;
     if vertical {
-        let length = (cards + BUTTON_HEIGHT + 8.0).clamp(320.0, 1300.0);
-        (config.thickness, length as u32)
+        (config.thickness, length.clamp(360.0, 1300.0) as u32)
     } else {
-        // Thirteen menu buttons side by side need this much.
-        let length = (cards + BUTTON_WIDTH + 8.0).clamp(870.0, 3000.0);
-        (length as u32, config.thickness)
+        (length.clamp(870.0, 3000.0) as u32, config.thickness)
     }
 }
 
@@ -567,56 +628,10 @@ fn card_label(card: Card) -> &'static str {
     }
 }
 
-/// Dimmed when the card is hidden. Its arrow does nothing then.
-fn card_button<'a>(
-    look: &Style,
-    label: &'a str,
-    on: bool,
-    command: Command,
-) -> Element<'a, Message> {
-    let style = button_style(look, on);
-    button(text(label).size(11).font(look.font).center().width(Length::Fill))
-        .width(Length::Fill)
-        .padding([4, 1])
-        .style(style)
-        .on_press(Message::Command(command))
-        .into()
-}
-
-fn dial_label(name: &str, dial: Dial) -> &'static str {
-    match (name, dial) {
-        ("CPU", Dial::Temp) => "CPU: temp",
-        ("CPU", Dial::Load) => "CPU: load",
-        (_, Dial::Temp) => "GPU: temp",
-        (_, Dial::Load) => "GPU: load",
-    }
-}
-
-fn menu_button<'a>(
-    look: &Style,
-    label: impl text::IntoFragment<'a>,
-    message: Message,
-) -> Element<'a, Message> {
-    button(text(label).size(11).font(look.font).center().width(Length::Fill))
-        .width(Length::Fixed(62.0))
-        .padding([4, 2])
-        .style(button_style(look, true))
-        .on_press(message)
-        .into()
-}
-
-fn button_style(look: &Style, on: bool) -> impl Fn(&Theme, button::Status) -> button::Style {
-    let (rest, hover) = (look.button, look.button_hover);
-    let text_color = if on { look.text } else { Color { a: 0.45, ..look.dim } };
-    let border = if on { look.arc_from } else { look.border };
-    let radius = look.corner.min(6.0);
-    move |_theme, status| {
-        let lit = matches!(status, button::Status::Hovered | button::Status::Pressed);
-        button::Style {
-            background: Some(if lit { hover.into() } else { rest.into() }),
-            text_color,
-            border: Border { color: border, width: 1.0, radius: radius.into() },
-            ..Default::default()
-        }
-    }
+fn dial_label(card: Card, dial: Dial) -> String {
+    let reading = match dial {
+        Dial::Load if !matches!(card, Card::Cpu | Card::Gpu) => "used",
+        other => other.name(),
+    };
+    format!("{}: {reading}", card_label(card))
 }

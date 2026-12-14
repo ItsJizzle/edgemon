@@ -5,6 +5,10 @@ mod app;
 #[cfg(target_os = "linux")]
 mod cards;
 #[cfg(target_os = "linux")]
+mod controls;
+#[cfg(target_os = "linux")]
+mod icons;
+#[cfg(target_os = "linux")]
 mod media;
 
 #[cfg(target_os = "linux")]

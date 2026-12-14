@@ -273,7 +273,17 @@ impl Linux {
         };
         let total = field("MemTotal:")?;
         let used = total.saturating_sub(field("MemAvailable:")?);
-        Some(Memory { used, total, clock_mhz: None, temp_c: None })
+        Some(Memory { used, total, clock_mhz: None, temp_c: self.memory_temp() })
+    }
+
+    /// DDR5 sticks report their own temperature; show the warmest.
+    fn memory_temp(&self) -> Option<f32> {
+        self.hwmons
+            .iter()
+            .filter(|dir| text(&dir.join("name")).as_deref() == Some("spd5118"))
+            .filter_map(|dir| number(&dir.join("temp1_input")))
+            .map(|millidegrees| millidegrees as f32 / 1000.0)
+            .reduce(f32::max)
     }
 
     fn graphics(&self) -> (Option<Processor>, Option<Memory>) {
