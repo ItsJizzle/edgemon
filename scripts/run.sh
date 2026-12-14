@@ -22,6 +22,11 @@ if [ ! -x "$binary" ]; then
   exit 1
 fi
 
+# The rest is about Linux desktops.
+if [ "$(uname)" = Darwin ]; then
+  exec "$binary" "$@"
+fi
+
 # KDE only grants a global hotkey to an app that has a menu entry with this name.
 entries="${XDG_DATA_HOME:-$HOME/.local/share}/applications"
 mkdir -p "$entries"

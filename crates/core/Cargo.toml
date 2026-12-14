@@ -7,10 +7,10 @@ publish = false
 [dependencies]
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-# Cover art arrives as ordinary picture files.
-image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
+# Cover art arrives as ordinary picture files.
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"] }
 # Only for fetching Spotify's cover art.
 ureq = { version = "3", default-features = false, features = ["rustls"] }
 ashpd = { version = "0.14", default-features = false, features = ["tokio", "global_shortcuts"] }
@@ -22,3 +22,10 @@ zbus = { version = "6", default-features = false, features = ["tokio"] }
 [target.'cfg(target_os = "linux")'.dev-dependencies]
 tokio = { version = "1", features = ["rt-multi-thread"] }
 zbus = { version = "6", default-features = false, features = ["tokio", "service"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+# Load, memory, disks, network and processes.
+sysinfo = { version = "0.40", default-features = false, features = ["system", "disk", "network"] }
+# Temperatures, clocks and power on Apple Silicon, without sudo.
+macmon = { version = "0.12", default-features = false }
+libc = "0.2"

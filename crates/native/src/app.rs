@@ -1,7 +1,7 @@
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-use edgemon_core::config::{Card, Config, Dial};
+use edgemon_core::config::{Card, Dial};
 use edgemon_core::coolercontrol::{self, FanState};
 use edgemon_core::media::{self, Control, Playing};
 use edgemon_core::mpris;
@@ -9,8 +9,8 @@ use edgemon_core::sensors::{self, Reading, Sensors};
 use edgemon_core::{Command, Controller, Edge, Effect};
 use futures::channel::mpsc::{unbounded, UnboundedReceiver};
 use futures::{Stream, StreamExt};
-use iced::widget::{container, image, responsive, Column, Row};
-use iced::{window, Alignment, Color, Element, Length, Size, Subscription, Task};
+use iced::widget::{container, image, responsive};
+use iced::{window, Color, Element, Length, Subscription, Task};
 use iced_exwlshell::actions::IcedXdgWindowSettings;
 use iced_exwlshell::daemon;
 use iced_exwlshell::reexport::{
@@ -20,8 +20,8 @@ use iced_exwlshell::settings::{ExWlSettings, LayerShellSettings, StartMode};
 use iced_exwlshell::to_layer_message;
 use iced_wayland_subscriber::shell::{self, ShellEvent, ShellReceiver};
 
-use crate::cards::{self, Style, GAP};
-use crate::controls::{self, FanButtons, Item};
+use crate::cards::Style;
+use crate::strip::{self, Action, Menu, Scene};
 
 const VARIANT: &str = "native";
 const APP_ID: &str = "app.edgemon.Native";
@@ -67,19 +67,14 @@ enum Message {
     Closed(window::Id),
 }
 
-/// What the strip is showing.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Menu {
-    Closed,
-    Main,
-    /// Choosing which cards to show, and their order.
-    Cards,
-    /// What each dial shows.
-    Dials,
-    /// Theme and size.
-    Look,
-    /// Where the strip sits.
-    Window,
+impl From<Action> for Message {
+    fn from(action: Action) -> Self {
+        match action {
+            Action::Menu(page) => Self::Menu(page),
+            Action::Command(command) => Self::Command(command),
+            Action::Media(control) => Self::Media(control),
+        }
+    }
 }
 
 struct App {
@@ -258,7 +253,8 @@ impl App {
                 ..Default::default()
             })
         } else {
-            let (width, height) = float_size(config, &self.reading, self.playing.as_ref());
+            let (width, height) =
+                strip::float_size(config, &Card::ALL, &self.reading, self.playing.as_ref());
             Message::base_window_open(IcedXdgWindowSettings {
                 size: Some(PixelSize::px(width, height)),
                 app_id: Some(APP_ID.into()),
@@ -361,12 +357,7 @@ impl App {
                 None => {}
             },
             Message::Command(Command::Dial(card)) => {
-                let options = cards::dial_options(card, &self.reading);
-                if let (Some(now), false) = (self.controller.config.dial(card), options.is_empty())
-                {
-                    let next = options.iter().position(|d| *d == now).map_or(0, |at| at + 1);
-                    self.controller.set_dial(card, options[next % options.len()]);
-                }
+                strip::step_dial(&mut self.controller, card, &self.reading);
             }
             Message::Command(Command::Boost) => {
                 if let Some(fans) = &self.fans {
@@ -434,7 +425,7 @@ impl App {
             }),
         ];
         // Only while the menu is arriving, so an idle strip costs nothing.
-        if self.window.is_some() && self.menu_moving() {
+        if self.window.is_some() && strip::menu_moving(&self.scene()) {
             all.push(iced::time::every(Duration::from_millis(16)).map(|_| Message::Frame));
         }
         // Hidden means no timer, so no readings and no redraws.
@@ -449,189 +440,25 @@ impl App {
 
     fn view(&self, _window: window::Id) -> Element<'_, Message> {
         // `responsive` tells us how long the strip really is.
-        container(responsive(move |size| self.strip(size)))
+        container(responsive(move |size| strip::view(self.scene(), size).map(Message::from)))
             .width(Length::Fill)
             .height(Length::Fill)
             .padding(4)
             .into()
     }
 
-    /// The cards (or the menu), with the fan and menu buttons pinned at the end.
-    fn strip(&self, size: Size) -> Element<'_, Message> {
-        let config = &self.controller.config;
-        let vertical = config.edge.is_vertical();
-        let cross = config.thickness.saturating_sub(8) as f32;
-        let look = self.look();
-
-        let fans = self.fan_state.ready.then(|| FanButtons {
-            label: self.boost_label(),
-            auto: config.fan_auto,
-            boost: Message::Command(Command::Boost),
-            toggle_auto: Message::Command(Command::FanAuto),
-        });
-        let along = if vertical { size.height } else { size.width };
-        let room = along - controls::bar_length(fans.is_some(), vertical) - GAP;
-        let open = self.menu != Menu::Closed;
-        let toggle = Message::Menu(if open { Menu::Closed } else { Menu::Main });
-        let bar = controls::bar(look, fans, open, toggle, cross, vertical);
-
-        let body: Element<'_, Message> = if open {
-            let items = self.menu_items(vertical);
-            let elapsed = self.menu_opened.elapsed().as_secs_f32() * 1000.0;
-            // Buttons come in from the screen edge the strip is on.
-            let from = if matches!(config.edge, Edge::Left | Edge::Top) { -1.0 } else { 1.0 };
-            controls::menu(look, items, elapsed, (cross, room), vertical, from)
-        } else {
-            let panels = cards::panels(&self.reading, config, self.playing.as_ref());
-            let grid = cards::grid(panels, cross, room, vertical);
-            let art = self.art.as_ref().map(|(_, handle)| handle);
-            let dial = |card| Message::Command(Command::Dial(card));
-            cards::view(grid, look, art, vertical, Message::Media, dial)
-        };
-
-        let body = container(body).width(Length::Fill).height(Length::Fill);
-        if vertical {
-            Column::new()
-                .push(body.center_x(Length::Fill))
-                .push(bar)
-                .spacing(GAP)
-                .width(Length::Fill)
-                .align_x(Alignment::Center)
-                .into()
-        } else {
-            Row::new()
-                .push(body.center_y(Length::Fill))
-                .push(bar)
-                .spacing(GAP)
-                .height(Length::Fill)
-                .align_y(Alignment::Center)
-                .into()
+    fn scene(&self) -> Scene<'_> {
+        Scene {
+            config: &self.controller.config,
+            look: self.look(),
+            reading: &self.reading,
+            playing: self.playing.as_ref(),
+            art: self.art.as_ref().map(|(_, handle)| handle),
+            menu: self.menu,
+            menu_opened: self.menu_opened,
+            fans: self.fan_state.ready.then(|| self.boost_label()),
+            offered: &Card::ALL,
+            can_reserve: true,
         }
     }
-
-    /// The buttons on the page that is open. Each sub-page starts with Back.
-    fn menu_items(&self, vertical: bool) -> Vec<Item<Message>> {
-        let config = &self.controller.config;
-        let command = Message::Command;
-        let page = |label: &str, menu| (label.to_string(), Message::Menu(menu));
-        let button = |label: &str, c: Command| (label.to_string(), command(c));
-        let back = page("Back", Menu::Main);
-        let buttons = match self.menu {
-            Menu::Closed => Vec::new(),
-            Menu::Cards => return self.card_menu(vertical),
-            Menu::Main => vec![
-                page("Cards", Menu::Cards),
-                page("Dials", Menu::Dials),
-                page("Look", Menu::Look),
-                page("Window", Menu::Window),
-                button("Quit", Command::Quit),
-            ],
-            Menu::Dials => {
-                let details = if config.details { "Details: on" } else { "Details: off" };
-                let mut buttons = vec![back, button(details, Command::Details)];
-                // One button for each dial card on show that has a choice.
-                for card in &config.cards {
-                    let options = cards::dial_options(*card, &self.reading);
-                    if let Some(dial) = config.dial(*card).filter(|_| options.len() > 1) {
-                        let shown = if options.contains(&dial) { dial } else { options[0] };
-                        buttons.push((dial_label(*card, shown), command(Command::Dial(*card))));
-                    }
-                }
-                buttons
-            }
-            Menu::Look => vec![
-                back,
-                button(&self.look().name, Command::NextTheme),
-                button("Next size", Command::NextSize),
-            ],
-            Menu::Window => vec![
-                back,
-                button("Move edge", Command::NextEdge),
-                button(if config.pinned { "Docked" } else { "Floating" }, Command::TogglePin),
-                button(
-                    if config.reserve { "Windows: beside" } else { "Windows: under" },
-                    Command::ToggleReserve,
-                ),
-                button("Next screen", Command::NextScreen),
-                button("Hide", Command::Hide),
-            ],
-        };
-        buttons
-            .into_iter()
-            .map(|(label, message)| Item { label, on: true, message, extra: None })
-            .collect()
-    }
-
-    /// Shown cards first, in their order, then the hidden ones. Each has a
-    /// button to show or hide it, and an arrow to move it earlier.
-    fn card_menu(&self, vertical: bool) -> Vec<Item<Message>> {
-        let shown = &self.controller.config.cards;
-        let hidden = Card::ALL.iter().filter(|card| !shown.contains(card));
-        let mut items = vec![Item {
-            label: "Back".into(),
-            on: true,
-            message: Message::Menu(Menu::Main),
-            extra: None,
-        }];
-        for card in shown.iter().chain(hidden).copied() {
-            if !cards::available(card, &self.reading) {
-                continue;
-            }
-            let arrow = if vertical { "↑" } else { "←" };
-            items.push(Item {
-                label: card_label(card).into(),
-                on: shown.contains(&card),
-                message: Message::Command(Command::ToggleCard(card)),
-                extra: Some((arrow, Message::Command(Command::CardUp(card)))),
-            });
-        }
-        items
-    }
-
-    /// True while menu buttons are still flying in.
-    fn menu_moving(&self) -> bool {
-        if self.menu == Menu::Closed {
-            return false;
-        }
-        let items = self.menu_items(self.controller.config.edge.is_vertical()).len();
-        self.menu_opened.elapsed().as_secs_f32() * 1000.0 < controls::arrival(items) + 50.0
-    }
-}
-
-/// The size of the floating window: long enough for the cards and the buttons.
-fn float_size(config: &Config, reading: &Reading, playing: Option<&Playing>) -> (u32, u32) {
-    let vertical = config.edge.is_vertical();
-    let cross = config.thickness.saturating_sub(8) as f32;
-    let panels = cards::panels(reading, config, playing);
-    let cards = cards::grid(panels, cross, f32::MAX, vertical).length(vertical);
-    let length = cards + controls::bar_length(true, vertical) + GAP + 8.0;
-    if vertical {
-        (config.thickness, length.clamp(360.0, 1300.0) as u32)
-    } else {
-        (length.clamp(870.0, 3000.0) as u32, config.thickness)
-    }
-}
-
-fn card_label(card: Card) -> &'static str {
-    match card {
-        Card::Clock => "Clock",
-        Card::Media => "Music",
-        Card::Cpu => "CPU",
-        Card::Gpu => "GPU",
-        Card::Ram => "RAM",
-        Card::Vram => "VRAM",
-        Card::Disk => "Disk",
-        Card::Network => "Net",
-        Card::Fans => "Fans",
-        Card::Uptime => "Uptime",
-        Card::Processes => "Top",
-    }
-}
-
-fn dial_label(card: Card, dial: Dial) -> String {
-    let reading = match dial {
-        Dial::Load if !matches!(card, Card::Cpu | Card::Gpu) => "used",
-        other => other.name(),
-    };
-    format!("{}: {reading}", card_label(card))
 }

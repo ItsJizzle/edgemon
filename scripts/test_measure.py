@@ -60,6 +60,17 @@ class MeasureTest(unittest.TestCase):
         result = self.module["measure"]("native", 10, 100, 16, sleep=sleep, clock=lambda: now[0])
         self.assertEqual(result, {"exited": True})
 
+    def test_reads_what_macos_prints(self):
+        table = self.module["parse_ps"](
+            "  501     1   2:03.50 /Applications/Some App/edgemon-native\n"
+            "  502   501   0:00.25 helper\n"
+        )
+        self.assertEqual(table[501], (1, 123.5, "edgemon-native"))
+        self.assertEqual(self.module["family"]("edgemon-native", table), [501, 502])
+        line = "edgemon-native [501]: 64-bit    Footprint: 30082032 B (16384 bytes per page)"
+        self.assertEqual(self.module["parse_footprint"](line), 29376)
+        self.assertIsNone(self.module["parse_footprint"]("no such process"))
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -14,6 +14,8 @@ pub mod media;
 pub mod mpris;
 #[cfg(target_os = "linux")]
 mod linux;
+#[cfg(target_os = "macos")]
+mod mac;
 pub mod sensors;
 pub mod theme;
 

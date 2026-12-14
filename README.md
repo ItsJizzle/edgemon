@@ -131,9 +131,32 @@ cd ~/projects/edgemon && python3 scripts/measure.py native
 
 Then hide the strip and measure again.
 
+## On the Mac (early, on the `macos` branch)
+
+So far: a docked strip with the CPU card. Needs Rust, installed with rustup.
+
+```bash
+cd ~/projects/edgemon && ./scripts/build.sh
+```
+
+```bash
+cd ~/projects/edgemon && ./scripts/run.sh native
+```
+
+| Try | You should see |
+|---|---|
+| Start | A strip on the right edge, between the menu bar and the Dock, with a CPU dial. No Dock icon |
+| Control+Option+E | Strip hides, then comes back |
+| Three-bar button > **Window** > **Move edge**, four times | It visits all four edges |
+| **Window** > **Docked** | A normal window you can drag; press **Floating** to dock it again |
+| Switch to another desktop (Control+arrow) | The strip is there too |
+| **Quit** | It closes |
+
+Other windows go under the strip on a Mac; it cannot reserve space.
+
 ## Not built yet
 
-Drag to resize, tray icon, start at login, the fallback for desktops without edge docking (GNOME), and Windows and macOS.
+Drag to resize, tray icon, start at login, the fallback for desktops without edge docking (GNOME), Windows, and most of macOS.
 
 ## Getting a newer version
 

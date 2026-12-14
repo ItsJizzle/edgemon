@@ -3,18 +3,23 @@
 
 Usage: python3 scripts/measure.py native [seconds]
 
-Memory is PSS: shared libraries are split between the programs using them, so
-adding up several processes does not count anything twice. CPU is a share of the
-whole processor (all cores = 100 %).
+On Linux memory is PSS: shared libraries are split between the programs using
+them, so adding up several processes does not count anything twice. On macOS it
+is the footprint, the figure Activity Monitor shows. CPU is a share of the whole
+processor (all cores = 100 %).
 """
 
 import os
+import re
+import subprocess
 import sys
 import time
 
 MEMORY_BUDGET_MB = 150
 CPU_BUDGET_PERCENT = 1.0
 PROC = os.environ.get("EDGEMON_PROC", "/proc")
+# A made-up /proc (for the tests) is read the Linux way on any system.
+MAC = sys.platform == "darwin" and "EDGEMON_PROC" not in os.environ
 
 
 def read(pid, name):
@@ -35,18 +40,6 @@ def stat(pid):
     return int(fields[1]), int(fields[11]) + int(fields[12])
 
 
-def tree(name):
-    """Pids of the processes called `name` and everything they started."""
-    pids = [p for p in os.listdir(PROC) if p.isdigit()]
-    found = {int(p) for p in pids if read(p, "comm").strip() == name}
-    parents = {int(p): info[0] for p in pids if (info := stat(p))}
-    while True:
-        children = {p for p, parent in parents.items() if parent in found} - found
-        if not children:
-            return sorted(found)
-        found |= children
-
-
 def pss_kb(pid):
     for line in read(pid, "smaps_rollup").splitlines():
         if line.startswith("Pss:"):
@@ -54,31 +47,87 @@ def pss_kb(pid):
     return None
 
 
+def parse_ps(text):
+    """{pid: (parent, CPU seconds, name)} from `ps -axo pid=,ppid=,time=,comm=`."""
+    table = {}
+    for line in text.splitlines():
+        parts = line.split(None, 3)
+        if len(parts) < 4:
+            continue
+        pid, parent, used, command = parts
+        minutes, seconds = used.split(":")
+        name = command.rsplit("/", 1)[-1]
+        table[int(pid)] = (int(parent), int(minutes) * 60 + float(seconds), name)
+    return table
+
+
+def parse_footprint(text):
+    """Kilobytes from `footprint -f bytes`, or None."""
+    found = re.search(r"Footprint: (\d+) B", text)
+    return int(found.group(1)) // 1024 if found else None
+
+
+def output(*command):
+    return subprocess.run(command, capture_output=True, text=True, check=False).stdout
+
+
+def processes():
+    """{pid: (parent, CPU time used so far, name)} for everything running."""
+    if MAC:
+        return parse_ps(output("ps", "-axo", "pid=,ppid=,time=,comm="))
+    table = {}
+    for pid in os.listdir(PROC):
+        if pid.isdigit() and (info := stat(pid)):
+            table[int(pid)] = (*info, read(pid, "comm").strip())
+    return table
+
+
+def memory_kb(pid):
+    if MAC:
+        return parse_footprint(output("footprint", "-f", "bytes", "--noCategories", str(pid)))
+    return pss_kb(pid)
+
+
+def family(name, table):
+    """Pids of the processes called `name` and everything they started."""
+    found = {pid for pid, (_, _, label) in table.items() if label == name}
+    while True:
+        children = {p for p, (parent, _, _) in table.items() if parent in found} - found
+        if not children:
+            return sorted(found)
+        found |= children
+
+
+def tree(name):
+    return family(name, processes())
+
+
 def measure(variant, seconds, ticks_per_second, cores, sleep=time.sleep, clock=time.monotonic):
     name = f"edgemon-{variant}"
-    if not tree(name):
+    table = processes()
+    if not family(name, table):
         return None
 
-    last = {pid: info[1] for pid in tree(name) if (info := stat(pid))}
+    last = {pid: table[pid][1] for pid in family(name, table)}
     used = 0
     totals, per_process, unreadable = [], {}, set()
     start = clock()
     while True:
         sleep(min(5, max(seconds - (clock() - start), 0)))
         total = 0
-        running = tree(name)
+        table = processes()
+        running = family(name, table)
         if not running:
             return {"exited": True}
         for pid in running:
-            if info := stat(pid):
-                used += info[1] - last.get(pid, info[1])
-                last[pid] = info[1]
-            kb = pss_kb(pid)
+            _, spent, label = table[pid]
+            used += spent - last.get(pid, spent)
+            last[pid] = spent
+            kb = memory_kb(pid)
             if kb is None:
                 unreadable.add(pid)
                 continue
             total += kb
-            label = read(pid, "comm").strip()
             per_process[(pid, label)] = kb
         totals.append(total)
         if clock() - start >= seconds:
@@ -116,7 +165,9 @@ def main():
     variant = sys.argv[1]
     seconds = float(sys.argv[2]) if len(sys.argv) > 2 else 60
     print(f"Measuring for {seconds:g} seconds. Leave the computer alone...")
-    result = measure(variant, seconds, os.sysconf("SC_CLK_TCK"), os.cpu_count())
+    # macOS reports CPU time in seconds, Linux in ticks.
+    ticks = 1 if MAC else os.sysconf("SC_CLK_TCK")
+    result = measure(variant, seconds, ticks, os.cpu_count())
     if result is None:
         sys.exit(f"EdgeMon {variant} is not running.")
     if result.get("exited"):
