@@ -18,6 +18,9 @@ mod media;
 mod panel;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod shelf;
+/// The GitHub page's pictures; see `scripts/showcase.py`.
+#[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
+mod showcase;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod strip;
 

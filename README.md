@@ -1,239 +1,166 @@
-# EdgeMon
+# <img src="assets/icon.png" width="40" alt=""> EdgeMon
 
-<img src="assets/icon.png" width="96" alt="EdgeMon icon">
+A slim system monitor that lives on the edge of your screen. Temperatures, load, memory, network and what's playing, in a strip you can theme, rearrange or tuck away with one key.
 
-A slim, edge-docked system monitor. So far: live sensor cards you can choose and reorder, a clock, a music card and a choice of themes, for Linux (KDE) and, newer, the Mac.
+For the Mac (Apple chips) and Linux (KDE Plasma on Wayland).
 
-## Download
+<p align="center">
+  <img src="docs/media/hero.png" width="340" alt="EdgeMon on the right edge of a screen, with its Cards menu open">
+  <img src="docs/media/menu.gif" width="340" alt="The menu buttons flying in, the Themes page opening and two themes being tried">
+</p>
 
-Get the files from the [latest release](https://github.com/ItsJizzle/edgemon/releases/latest). The repo is private, so sign in to GitHub first.
+## What it does
+
+- **Live cards:** clock, music, CPU, GPU, memory, graphics memory, disk, network, fans, uptime and the busiest programs. Show the ones you want, in the order you want.
+- **Dials or graphs:** click a dial to step through temperature, load, clock speed and power, or turn it into a line graph of the last minute.
+- **Music controls:** title, artist, cover art and previous, play/pause, next.
+- **16 themes,** ten with artwork behind the cards, plus one made from your wallpaper's colours.
+- **Any edge, five sizes:** left, right, top or bottom, or floating as a normal window.
+- **Out of your way:** hide and show it with a key, start it when you log in, and keep other windows from sliding underneath.
+- **Light:** it is built to stay under 1 % of the processor while showing. Hidden, it stops drawing.
+- **Fan boost (Linux):** one button for a louder fan profile, by hand or automatically when things get hot.
+
+<p align="center">
+  <img src="docs/media/top.png" alt="EdgeMon along the top of a screen">
+</p>
+
+## Themes
+
+<p align="center">
+  <img src="docs/media/themes.png" alt="The sixteen themes side by side">
+</p>
+
+<p align="center">
+  <img src="docs/media/live.gif" width="368" alt="Three themes with their graphs moving">
+</p>
+
+## Install
+
+Get the file for your computer from the [latest release](https://github.com/ItsJizzle/edgemon/releases/latest). The repo is private, so sign in to GitHub first.
 
 | Your computer | File |
 |---|---|
 | Mac with an Apple chip | [EdgeMon.dmg](https://github.com/ItsJizzle/edgemon/releases/latest/download/EdgeMon.dmg) |
-| Linux (KDE Plasma on Wayland) | [EdgeMon-x86_64.AppImage](https://github.com/ItsJizzle/edgemon/releases/latest/download/EdgeMon-x86_64.AppImage) |
+| Linux, KDE Plasma on Wayland | [EdgeMon-x86_64.AppImage](https://github.com/ItsJizzle/edgemon/releases/latest/download/EdgeMon-x86_64.AppImage) |
 
-**Mac**
+### Mac
 
-1. Open `EdgeMon.dmg` and drag EdgeMon onto Applications.
-2. Open EdgeMon. macOS will block it, because it is not signed with a paid Apple account.
-3. Open System Settings > Privacy & Security, scroll down and click **Open Anyway**.
-4. The strip appears at the right edge of the screen. There is no Dock icon.
+1. Open `EdgeMon.dmg` and drag EdgeMon onto **Applications**.
+2. Open EdgeMon. macOS blocks it the first time.
+3. Open **System Settings > Privacy & Security**, scroll down and click **Open Anyway**.
+4. The strip appears on the right edge. There is no Dock icon.
 
-If a second warning names `media.dylib`, that is EdgeMon's music helper. Allow it in the same place, then quit EdgeMon and open it again.
+If a second warning names `media.dylib`, allow it in the same place, then quit EdgeMon and open it again.
 
-**Linux**
+### Linux
 
-If you already run EdgeMon from the source folder, quit that first, or opening the download just brings up the old one.
-
-1. Right-click the downloaded file > Properties > Permissions, and tick the box that lets it run as a program.
+1. Right-click the downloaded file > **Properties > Permissions**, and tick the box that lets it run as a program.
 2. Double-click it. The strip appears, and EdgeMon adds itself to your application menu.
 3. Keep the file where it is. If you move it, double-click it once so the menu finds it again.
 
-Press Ctrl+Alt+E on Linux, or Control+Option+E on a Mac, to hide or show the strip. Quit is in the strip's menu.
+## Using it
 
-## First time on Bazzite
+Press **☰** on the strip to open the menu, then pick a page.
 
-Run these one at a time in Konsole. Nothing is installed on Bazzite itself; the tools go in a distrobox.
-
-```bash
-distrobox create --yes --name edgemon --image registry.fedoraproject.org/fedora-toolbox:$(rpm -E %fedora)
-```
-
-```bash
-distrobox enter edgemon -- sudo dnf install -y git gh
-```
-
-Sign in to GitHub (pick GitHub.com, HTTPS, "Yes", then "Login with a web browser"):
-
-```bash
-distrobox enter edgemon -- gh auth login
-```
-
-```bash
-mkdir -p ~/projects && cd ~/projects && distrobox enter edgemon -- gh repo clone ItsJizzle/edgemon
-```
-
-```bash
-cd ~/projects/edgemon && ./scripts/setup.sh
-```
-
-```bash
-cd ~/projects/edgemon && ./scripts/build.sh
-```
-
-The build takes several minutes the first time and ends with `Built.`
-
-## Working with Claude on Bazzite
-
-Open the `~/projects/edgemon` folder in the Claude desktop app (the one in your Ubuntu distrobox) and start with:
-
-```
-Read CLAUDE.md and README.md, then help me test Phase 0.
-```
-
-The scripts notice they were started from another distrobox and run themselves on Bazzite. The first time, you may be asked to install a small helper called `host-spawn`; say yes.
-
-## Run it
-
-Start the strip and leave that terminal open (it shows messages):
-
-```bash
-cd ~/projects/edgemon && ./scripts/run.sh native
-```
-
-| Try | You should see |
+| Page | What is there |
 |---|---|
-| Start | A black strip with CPU, GPU, RAM, VRAM and Disk gauges, then network, fans, uptime and top processes |
-| Menu > **Cards**, click a name | That card is hidden or shown again |
-| Menu > **Cards**, click an arrow | That card moves one place earlier |
-| Every card on, largest **Size** | Cards shrink if needed; none is cut off |
-| Start | A clock card with the time and date |
-| Menu > **Look** | A tile for each theme: Neon, Cyberpunk, Phosphor, Dracula, Amber VFD, Mono and Wallpaper. Click one to use it |
-| The **Wallpaper** tile | The desktop's colour picker. Click a colour on your wallpaper and the strip takes it. **Main colour** and **End colour** change it later |
-| Menu > **Cards** > **Music** (only if it is greyed out), then **Back** | A music card under the clock, or at the end if you have saved settings. With no player open it says "Nothing playing" |
-| Play something in a browser, then in a music app | Title, artist and a picture where the player provides one. Spotify's cover art is downloaded from its picture server (`i.scdn.co`), the only place on the internet EdgeMon connects to |
-| The three buttons on the music card | Previous, play or pause, next. A faded button is one the player does not offer |
-| Compare with KDE System Monitor | Numbers close to each other |
-| The three-bar button | **Cards**, **Dials**, **Look**, **Window** and **Quit** replace the cards; **Back** returns from a section |
-| CPU and GPU dials | Temperature in the middle, load on the first line below |
-| Click a dial card, or Menu > **Dials** > **CPU: temp** (or GPU, RAM, VRAM, Disk) | The dial steps to the next reading: temperature, load or used, clock speed, power |
-| Press and hold a card for a moment, then drag it | It dips, then lifts with a glow while the others dim. It follows the pointer, the others slide out of its way, and it glides into place when you let go |
-| Menu > **Graphs** > **CPU: dial** (or any other card listed) | That card becomes a line graph of the last minute, sliding left; press again for the dial |
-| Menu > **Window** > **Move edge**, four times | Cards fit on all four edges, nothing cut off |
-| Ctrl+Alt+E | The strip slides off its edge, then slides back. With another monitor beyond that edge it just disappears and reappears |
-| Menu > **Window** > **Windows: beside**, then maximise a window | The window stops at the strip. Press it for **Windows: under** and the window goes underneath |
-| Menu > **Window** > **Docked** | A normal window you can drag; press **Floating** to dock it again |
-| Menu > **Window** > **Hide**, then run the command below | It comes back |
-| Menu > **Quit**, then start again | It remembers edge and size |
+| **Cards** | Switch cards on or off, move them up or down, choose what each dial reads and whether it is a dial or a graph |
+| **Themes** | Every theme. **Wallpaper** lets you pick one or two colours off your desktop |
+| **Position** | Screen edge, docked or floating, size, which monitor, keeping windows clear, and hiding the strip |
+| **Settings** | Start when you log in, the show/hide key, 12 or 24-hour clock, auto boost, quit |
+
+On the strip itself:
+
+- **Click a dial** to change its reading, or **click the clock** to switch 12 and 24-hour.
+- **Press and hold a card,** then drag it to a new place.
+- **Control + Option + E** (Mac) or **Ctrl + Alt + E** (Linux) hides and shows it. Change the key under **Settings**.
+
+## Fan boost on Linux
+
+This is optional, and Linux only. A Mac shows fan speeds (if it has fans) but never controls them.
+
+EdgeMon does not set fan speeds itself. [CoolerControl](https://gitlab.com/coolercontrol/coolercontrol) owns the fans, and you set it up separately. EdgeMon only switches between two Modes you save there.
+
+1. Install CoolerControl. On Bazzite:
+
+   ```bash
+   ujust install-coolercontrol install
+   ```
+
+2. Open CoolerControl at http://localhost:11987.
+3. Set your fans the way you want them day to day, and save that as a Mode named `Standard`.
+4. Turn the fans up and save that as a Mode named `Boost`.
+5. Make an access token with **Write Access**, and copy it.
+6. Run this, paste the token and press Enter. It is not shown, and only your user can read the saved file.
+
+   ```bash
+   mkdir -p ~/.config/edgemon && (umask 077; read -rsp "Paste the token, then press Enter: " t && printf '%s\n' "$t" > ~/.config/edgemon/coolercontrol-token) && echo Saved
+   ```
+
+7. Quit EdgeMon and open it again. A **Boost** button appears next to **☰**.
+
+**Boost** runs the `Boost` Mode for 10 minutes; press it again to stop early. **Settings > Boost by itself when hot** starts it when the CPU or GPU reaches 80 °C and ends it once both are 70 °C or lower. When a boost ends, or you quit EdgeMon during one, the Mode you were on before comes back. If EdgeMon crashes, it comes back once the boost's time is up.
+
+Motherboard fan speeds missing? On some boards this loads the driver until the next restart:
 
 ```bash
-cd ~/projects/edgemon && ./scripts/run.sh native --toggle
+sudo modprobe nct6775
 ```
 
-If the hotkey does not work, paste me the terminal messages. You can also bind that command yourself in System Settings > Keyboard > Shortcuts.
+## Permissions and prompts
 
-To print the readings in the terminal without opening the strip:
+Everything EdgeMon can ask you for, why, and what happens if you say no.
 
-```bash
-cd ~/projects/edgemon && ./scripts/run.sh native --sensors
-```
+### Mac
 
-## Layout
+| You see | When | What it is for | Why it is needed | If you refuse |
+|---|---|---|---|---|
+| "Apple could not verify…", cleared with **Open Anyway** (it may ask for your login password) | The first time you open a downloaded copy, possibly again after an update | Letting EdgeMon run at all | EdgeMon is not notarised by Apple, which needs a paid developer account | EdgeMon does not open |
+| The same warning naming `media.dylib` | The first run with the music card on | Showing what is playing, and the player buttons | macOS tells only Apple's own programs what is playing, so a part of macOS loads EdgeMon's small helper | No music card |
+| **Accessibility** | Only when you switch on **Position > Move windows out of the way** | Moving or narrowing other apps' windows so they are not under the strip | A Mac cannot reserve screen space, and only Accessibility lets an app move another app's window | The strip sits on top of windows; everything else works |
+| A **Background Items Added** notice (nothing to approve) | When you switch on **Settings > Start when you log in** | Opening EdgeMon when you log in | macOS announces every new login item | Remove it in System Settings and EdgeMon no longer starts by itself |
 
-| Try | You should see |
-|---|---|
-| The three-bar button | Menu buttons fly in one by one and stack above it; the cross closes it |
-| Menu > **Look** > **Next size**, five times | Five widths. The wider two put the dials in two columns |
-| Menu > **Dials** > **Details: on** | Reads **Details: off**: just the dials, drawn larger. Press again for the extra readings |
-| Show only a few cards on a wide strip | They grow to use the space |
-| **Look** > the **Cyberpunk** tile | Cut corners, yellow tags and buttons, split-colour numbers |
-| Watch it for a minute on the scaled screen | No flashing or black lines at the edges |
+If **Move windows out of the way** stops working after an update, remove EdgeMon from the Accessibility list with **−**, then switch it on again.
 
-## Fan boost
+### Linux
 
-EdgeMon switches between Modes you saved in CoolerControl; it never sets a fan speed itself.
+| You see | When | What it is for | Why it is needed | If you refuse |
+|---|---|---|---|---|
+| The **run as a program** tick box (a step, not a prompt) | Once for each download | Letting the file run | Linux does not run downloaded files until you say so | EdgeMon does not open |
+| Your desktop asking about a keyboard shortcut | It may appear the first time EdgeMon starts | The show/hide key | Wayland does not let an app take keys by itself; the desktop grants them | No key; use the menu, or set your own shortcut as below |
+| A CoolerControl **access token with Write Access** (you create it) | Only if you want fan boost | Switching between your saved Modes | Changing a Mode is a change, so read access is not enough | No Boost button; fan speeds still show |
+| Your password, from `ujust` | Only if it asks while installing CoolerControl | Installing CoolerControl | It is a system service | No fan boost |
 
-1. Install CoolerControl: `ujust install-coolercontrol install`
-2. In http://localhost:11987, save a Mode called `Standard` (everyday) and one called `Boost` (fans up).
-3. Make an access token with **Write Access**, then run `~/projects/edgemon/scripts/save-token.sh` and paste it.
-4. Restart EdgeMon. A **Boost** button appears at the end of the strip, above the menu button (three bars).
+To set the shortcut yourself, add a command in **System Settings > Keyboard > Shortcuts** that runs the AppImage with `--toggle` on the end.
 
-| Try | You should see |
-|---|---|
-| Press **Boost** | Fans speed up; the button counts down from 10:00 |
-| Press it again | Fans settle; the Mode you were on before is back |
-| Let it run out | The same, by itself |
-| Press **Boost**, then **Menu** > **Quit** | The old Mode comes back as it closes |
-| Press **Boost**, then force-close EdgeMon | The old Mode comes back when the 10 minutes are up |
-| **Auto boost: off**, under Boost | Reads **Auto boost: on**: boosts by itself when the CPU or GPU reaches 80 °C, until both are 70 °C or lower |
+### Not asked for
 
-To change the times and temperatures, edit `boost_minutes`, `fan_on` and `fan_off` in `~/.config/edgemon/native.json` while EdgeMon is closed. Set `fan_watch` to `"load"` to go by load instead.
+- **No administrator or root access** to run EdgeMon on either system.
+- **No Screen Recording** permission: the wallpaper colour picker is the system's own, and EdgeMon gets only the colour you click.
+- **No Input Monitoring** for the Mac key.
 
-## Your own themes
+## Privacy
 
-Copy a file from the `themes` folder into `~/.config/edgemon/themes/`, rename it, change its colours and restart EdgeMon. It joins the tiles under **Look**.
+EdgeMon has no accounts, no telemetry and no update check. Readings and settings stay on your computer. It goes online for one thing only: on Linux, fetching Spotify's cover art from Spotify's picture server (`i.scdn.co`). Fan boost talks to CoolerControl on your own computer.
 
-## Measure
+## Updating and removing
 
-With the strip showing, in a second terminal (takes 60 seconds):
+**Update:** quit EdgeMon, then replace the app (Mac) or the file (Linux) with the new download. Your settings are kept.
 
-```bash
-cd ~/projects/edgemon && python3 scripts/measure.py native
-```
+**Remove:**
 
-Then hide the strip and measure again.
+1. Switch off **Settings > Start when you log in**, then quit.
+2. Mac: move EdgeMon from Applications to the Bin. Linux: delete the AppImage, `~/.local/share/applications/app.edgemon.Native.desktop` and `~/.local/share/icons/hicolor/512x512/apps/app.edgemon.Native.png`.
+3. To forget your settings too, delete the folder `~/.config/edgemon`.
 
-## On the Mac (early, on the `macos` branch)
+## Make your own theme
 
-So far: a docked strip with all the cards, the music card included, and all the themes. Needs Rust, installed with rustup.
+Copy a file from [`themes`](themes) into `~/.config/edgemon/themes/`, rename it, change its colours and restart EdgeMon. It joins the others on the **Themes** page.
 
-```bash
-cd ~/projects/edgemon && ./scripts/build.sh
-```
+## Building from source
 
-```bash
-cd ~/projects/edgemon && ./scripts/run.sh native
-```
+See [DEVELOPING.md](DEVELOPING.md).
 
-| Try | You should see |
-|---|---|
-| Start | A strip on the right edge, between the menu bar and the Dock: clock, CPU, GPU, RAM, disk, network, uptime and top processes. No Dock icon |
-| Compare with Activity Monitor | Memory Used and the busiest programs close to each other |
-| On a Mac with fans | A **Fans RPM** card with each fan's speed, 0 when a fan is stopped. EdgeMon only reads them |
-| Three-bar button > **Cards**, click a name or an arrow | The card hides or shows, or moves one place earlier |
-| Three-bar button > **Look** | A tile for each theme; click one to use it |
-| Click the **Wallpaper** tile, then a colour on your wallpaper | A colour loupe; after the click the strip takes that colour. **Main colour** picks again, **End colour** sets where the dials' gradient ends |
-| Click a dial | It steps to the next reading |
-| Click the clock | It switches between 14:05 and 2:05 pm, and stays that way |
-| Press and hold a card for a moment, then drag it | It dips, then lifts with a glow while the others dim. It follows the pointer, the others slide out of its way, and it glides into place when you let go |
-| Three-bar button > **Graphs** > **CPU: dial** | The CPU card becomes a line graph of the last minute, sliding left. It takes a few seconds to draw the first line |
-| Play something in Spotify or a browser | Title, artist and a picture on the music card |
-| The three buttons on the music card | Previous, play or pause, next |
-| Control+Option+E | The strip slides off its edge, then slides back |
-| Three-bar button > **Window** > **Move edge**, four times | It visits all four edges |
-| **Window** > **Docked** | A normal window you can drag; press **Floating** to dock it again |
-| Switch to another desktop (Control+arrow) | The strip is there too |
-| **Quit** | It closes |
+---
 
-### Keeping windows out from under the strip
-
-A Mac cannot reserve screen space, so EdgeMon moves windows instead. That needs the Accessibility permission, which lets it read and control other apps' windows. Open the app itself, so macOS gives the permission to EdgeMon and not to your Terminal:
-
-```bash
-cd ~/projects/edgemon && ./scripts/package-mac.sh --app && open target/package/mac/dmg/EdgeMon.app
-```
-
-| Try | You should see |
-|---|---|
-| Three-bar button > **Window** > **Windows: under** | macOS asks about Accessibility. **Open System Settings**, then switch EdgeMon on. The button reads **Windows: no access** until you do, then **Windows: beside** |
-| Maximise a window | It narrows to end at the strip, a moment later |
-| Drag a window under the strip and let go | It jumps beside the strip |
-| Control+Option+E | The strip leaves and windows it had moved go back; press again and they make room |
-| Press **Windows: beside** | Back to **under**; windows stay where you put them |
-
-macOS only keeps the permission across rebuilds if EdgeMon is signed with the same certificate each time. Make one of your own, once:
-
-```bash
-cd ~/projects/edgemon && ./scripts/signing-cert-mac.sh
-```
-
-Each build then asks for your Mac password to use it: click **Allow**, not **Always Allow**. If the switch is on in System Settings but the button says no access, remove EdgeMon there with **−** and add it again.
-
-Full screen windows are left alone. Some apps will not go narrower than a certain width, and stay partly under.
-
-Measure it with the strip showing (60 seconds):
-
-```bash
-cd ~/projects/edgemon && python3 scripts/measure.py native
-```
-
-## Not built yet
-
-Drag to resize, tray icon, start at login, the fallback for desktops without edge docking (GNOME), Windows, and most of macOS.
-
-## Getting a newer version
-
-```bash
-cd ~/projects/edgemon && distrobox enter edgemon -- git pull && ./scripts/build.sh
-```
+The pictures on this page are drawn by EdgeMon's own code on a Mac, with made-up readings and a made-up song.
