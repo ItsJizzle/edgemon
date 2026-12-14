@@ -1,7 +1,7 @@
 //! Buttons: the bar pinned to the end of the strip, and the theme tiles.
 
-use iced::widget::{button, canvas, column, container, text, Row};
-use iced::{Alignment, Border, Element, Length, Theme};
+use iced::widget::{button, canvas, column, container, float, text, Row};
+use iced::{Alignment, Border, Element, Length, Theme, Vector};
 
 use crate::cards::{Style, Swatch, LETTER};
 use crate::icons::{icon, Icon};
@@ -135,6 +135,89 @@ pub fn bar<'a, M: Clone + 'a>(
         .spacing(2)
         .into()
     }
+}
+
+/// Time between one part of the menu starting to fly in and the next, and how
+/// long each takes.
+const STAGGER: f32 = 30.0;
+const FLIGHT: f32 = 170.0;
+
+/// How long this many parts take to arrive, in milliseconds.
+pub fn arrival(parts: usize) -> f32 {
+    parts as f32 * STAGGER + FLIGHT
+}
+
+/// Where the parts of the menu are while they fly in.
+#[derive(Clone, Copy)]
+pub struct Flight {
+    /// Milliseconds since they set off.
+    pub elapsed: f32,
+    /// How far out they start.
+    pub distance: f32,
+    /// Across the screen, rather than up or down it.
+    pub sideways: bool,
+    /// -1 from the left or top, 1 from the right or bottom.
+    pub from: f32,
+}
+
+impl Flight {
+    /// `order` 0 goes first: it is the one next to the menu button.
+    pub fn fly<'a, M: 'a>(
+        self,
+        order: usize,
+        one: impl Into<Element<'a, M>>,
+    ) -> Element<'a, M> {
+        let progress = ((self.elapsed - order as f32 * STAGGER) / FLIGHT).clamp(0.0, 1.0);
+        let left = (1.0 - progress).powi(3);
+        let across = left * self.from * self.distance;
+        let shift =
+            if self.sideways { Vector::new(across, 0.0) } else { Vector::new(0.0, across) };
+        float(one).translate(move |_, _| shift).into()
+    }
+}
+
+/// A button that is one of a set: the chosen one is ringed. `bright` keeps the
+/// others' lettering as clear as the chosen one's.
+pub fn chip<'a, M: Clone + 'a>(
+    look: &Style,
+    label: impl ToString,
+    chosen: bool,
+    bright: bool,
+    (width, height): (Length, f32),
+    message: M,
+) -> Element<'a, M> {
+    let (rest, lit) = (look.button, look.button_hover);
+    let (ring, strong, quiet) = (look.arc_from, look.text, look.dim);
+    let radius = radius(look);
+    let label = label.to_string();
+    // Smaller where the word would not fit.
+    let size = match width {
+        Length::Fixed(width) => 11.0_f32.min((width - 4.0) / (label.len() as f32 * LETTER)).max(6.0),
+        _ => 11.0,
+    };
+    button(
+        container(text(label).size(size).font(look.font).wrapping(text::Wrapping::None))
+            .center_x(Length::Fill)
+            .center_y(Length::Fill),
+    )
+    .width(width)
+    .height(height)
+    .padding(0)
+    .style(move |_theme, status| {
+        let over = matches!(status, button::Status::Hovered | button::Status::Pressed);
+        button::Style {
+            background: Some(if chosen || over { lit } else { rest }.into()),
+            text_color: if chosen || over || bright { strong } else { quiet },
+            border: Border {
+                radius: radius.into(),
+                width: if chosen { 1.5 } else { 0.0 },
+                color: ring,
+            },
+            ..Default::default()
+        }
+    })
+    .on_press(message)
+    .into()
 }
 
 /// A theme to choose, shown as a tile.

@@ -11,19 +11,19 @@ use edgemon_core::mac_media;
 use edgemon_core::media::{self, Control, Playing};
 use edgemon_core::sensors::{self, Reading, Sensors};
 use edgemon_core::theme::Rgb;
-use edgemon_core::{Command, Controller, Effect};
+use edgemon_core::{Command, Controller, Effect, Page};
 use futures::channel::mpsc::{unbounded, UnboundedReceiver};
 use futures::channel::oneshot;
 use futures::{Stream, StreamExt};
 use iced::widget::{container, image, responsive};
 use iced::{keyboard, window, Color, Element, Length, Size, Subscription, Task};
 
-use crate::appkit::{self, Place};
+use crate::appkit::{self, Place, Show};
 use crate::cards::{self, Style};
-use crate::panel::{self, Change, Page};
+use crate::panel::{self, Change};
 use crate::room::{self, Rect, Room, Space};
 use crate::shortcut::{self, Keys, Press};
-use crate::strip::{self, Action, Key, Scene};
+use crate::strip::{self, Action, Key, Open, Scene};
 
 const VARIANT: &str = "native";
 const APP_ID: &str = "app.edgemon.Native";
@@ -61,8 +61,13 @@ enum Message {
     Frame,
     /// Only to have everything painted again.
     Redraw,
-    TogglePanel,
+    /// Another frame of the menu flying in.
+    Fly,
+    ToggleMenu,
     Page(Page),
+    Measured(f32),
+    /// Time to show a new page's window.
+    Reveal,
     Dial(Card, Dial),
     Startup(bool),
     Shortcut(Key),
@@ -88,8 +93,9 @@ enum Message {
 impl From<Action> for Message {
     fn from(action: Action) -> Self {
         match action {
-            Action::TogglePanel => Self::TogglePanel,
+            Action::ToggleMenu => Self::ToggleMenu,
             Action::Page(page) => Self::Page(page),
+            Action::Measured(height) => Self::Measured(height),
             Action::Dial(card, dial) => Self::Dial(card, dial),
             Action::Startup(on) => Self::Startup(on),
             Action::Shortcut(key) => Self::Shortcut(key),
@@ -109,9 +115,16 @@ struct App {
     history: History,
     /// How long between graph frames, worked out from each new reading.
     graph_frame: Duration,
-    /// The menu's window, while it is open, and the page it is on.
+    /// When the menu's buttons set off; `None` while the menu is closed.
+    menu: Option<Instant>,
+    /// The open page's window, the page, and when its blocks set off.
     panel: Option<window::Id>,
     page: Page,
+    page_opened: Instant,
+    /// How tall that window is to be, once the page has said.
+    height: u32,
+    /// The window is open but see-through until then; counts the wait.
+    waiting: Option<u32>,
     /// The hotkey, and whether the menu is waiting for a new one.
     keys: Keys,
     listening: bool,
@@ -204,8 +217,12 @@ impl App {
             reading: Reading::default(),
             history: History::default(),
             graph_frame: crate::graph::CALM,
+            menu: None,
             panel: None,
             page: Page::default(),
+            page_opened: Instant::now(),
+            height: panel::HEIGHT,
+            waiting: None,
             keys,
             listening: false,
             problem,
@@ -365,7 +382,8 @@ impl App {
         }
     }
 
-    /// Open the menu in its own window beside the strip.
+    /// Open the menu's current page in its own window. It stays see-through
+    /// until the page has said how tall it is.
     fn open_panel(&mut self) -> Task<Message> {
         if self.window.is_none() || self.panel.is_some() {
             return Task::none();
@@ -381,40 +399,79 @@ impl App {
         });
         self.panel = Some(id);
         self.problem = None;
-        let beside = self.beside_strip(true);
-        opened.discard().chain(beside).chain(window::gain_focus(id))
+        self.height = panel::HEIGHT;
+        self.waiting = Some(0);
+        opened.discard().chain(self.beside_strip(Show::Hidden))
     }
 
-    /// Put the menu next to the strip as it is now.
-    fn beside_strip(&self, arriving: bool) -> Task<Message> {
+    /// Put the page's window next to the strip as it is now.
+    fn beside_strip(&self, show: Show) -> Task<Message> {
         let (Some(strip), Some(panel)) = (self.window, self.panel) else {
             return Task::none();
         };
         let place = self.place();
-        let size = (f64::from(panel::WIDTH), f64::from(panel::HEIGHT));
+        let size = (f64::from(panel::WIDTH), f64::from(self.height));
+        let end = f64::from(strip::button_end(self.page, false, place.edge.is_vertical()));
         window::run(strip, |window| appkit::frame_of(window)).then(move |strip| {
             let place = place.clone();
             window::run(panel, move |window| {
-                appkit::place_panel(window, &place, strip, size, arriving)
+                appkit::place_panel(window, &place, strip, size, end, show)
             })
             .discard()
         })
     }
 
+    /// The page is measured, or has taken too long: let it be seen.
+    fn reveal(&mut self) -> Task<Message> {
+        let Some(id) = self.panel else {
+            return Task::none();
+        };
+        self.waiting = None;
+        self.page_opened = Instant::now();
+        self.beside_strip(Show::Arriving).chain(window::gain_focus(id))
+    }
+
     fn close_panel(&mut self) -> Task<Message> {
         self.stop_listening();
+        self.waiting = None;
         match self.panel.take() {
             Some(id) => window::close(id),
             None => Task::none(),
         }
     }
 
-    fn toggle_panel(&mut self) -> Task<Message> {
-        if self.panel.is_some() {
-            self.close_panel()
-        } else {
-            self.open_panel()
+    /// Open the menu at a page, or close that page if it is the one open.
+    fn show_page(&mut self, page: Page) -> Task<Message> {
+        if self.window.is_none() {
+            return Task::none();
         }
+        self.menu.get_or_insert_with(Instant::now);
+        if self.panel.is_some() && self.page == page {
+            return self.close_panel();
+        }
+        self.stop_listening();
+        self.page = page;
+        if self.panel.is_none() {
+            return self.open_panel();
+        }
+        // The window is there: the new page flies in and says its own height.
+        self.page_opened = Instant::now();
+        self.beside_strip(Show::Staying)
+    }
+
+    fn close_menu(&mut self) -> Task<Message> {
+        self.menu = None;
+        self.close_panel()
+    }
+
+    fn toggle_menu(&mut self) -> Task<Message> {
+        if self.menu.is_some() {
+            return self.close_menu();
+        }
+        if self.window.is_some() {
+            self.menu = Some(Instant::now());
+        }
+        Task::none()
     }
 
     /// Back to the saved key, if the menu had let go of it to hear a new one.
@@ -479,11 +536,26 @@ impl App {
                 self.trusted = room::trusted();
                 self.refresh();
             }
-            Message::TogglePanel => return self.toggle_panel(),
-            Message::Page(page) => {
-                self.stop_listening();
-                self.page = page;
+            Message::ToggleMenu => return self.toggle_menu(),
+            Message::Page(page) => return self.show_page(page),
+            Message::Measured(height) => {
+                let height = panel::fitted(height);
+                if self.panel.is_some() && height != self.height {
+                    self.height = height;
+                    if self.waiting.is_none() {
+                        return self.beside_strip(Show::Staying);
+                    }
+                }
+                // Measured: no more waiting than it takes to draw.
+                if self.waiting.is_some() {
+                    self.waiting = Some(u32::MAX);
+                }
             }
+            Message::Reveal => match self.waiting {
+                Some(ticks) if ticks < 8 => self.waiting = Some(ticks + 1),
+                Some(_) => return self.reveal(),
+                None => {}
+            },
             Message::Dial(card, dial) => self.controller.set_dial(card, dial),
             Message::Startup(on) => {
                 if let Err(error) = autostart::set(APP_ID, on) {
@@ -509,7 +581,7 @@ impl App {
                         Press::Refused(why) => self.problem = Some(why.into()),
                     }
                 } else if key == keyboard::key::Physical::Code(keyboard::key::Code::Escape) {
-                    return self.close_panel();
+                    return self.close_menu();
                 }
             }
             Message::Unfocused(id) if self.panel == Some(id) => self.stop_listening(),
@@ -518,8 +590,9 @@ impl App {
                 self.screens = screens;
                 self.usable = usable;
                 self.placed = true;
-                // A new edge or size: the menu follows the strip.
-                return self.beside_strip(false);
+                // A new edge or size: the open page follows the strip.
+                let show = if self.waiting.is_some() { Show::Hidden } else { Show::Staying };
+                return self.beside_strip(show);
             }
             Message::Appear if self.unseen => {
                 self.unseen = false;
@@ -551,11 +624,18 @@ impl App {
                 }
             }
             // With the strip hidden, asking for the menu brings both.
-            Message::Command(Command::Menu) if !self.controller.visible => {
-                let shown = self.act(Message::Command(Command::Show));
-                return shown.chain(self.open_panel());
+            Message::Command(command @ (Command::Menu | Command::Page(_))) => {
+                let shown = if self.controller.visible {
+                    Task::none()
+                } else {
+                    self.act(Message::Command(Command::Show))
+                };
+                let menu = match command {
+                    Command::Page(page) => self.show_page(page),
+                    _ => self.toggle_menu(),
+                };
+                return shown.chain(menu);
             }
-            Message::Command(Command::Menu) => return self.toggle_panel(),
             Message::Command(Command::Dial(card)) => {
                 strip::step_dial(&mut self.controller, card, &self.reading);
             }
@@ -586,7 +666,7 @@ impl App {
                     }
                     // Not seen yet, so there is nothing to slide off.
                     Effect::Hide => {
-                        let panel = self.close_panel();
+                        let panel = self.close_menu();
                         let strip = if self.unseen { self.close() } else { self.slide(false) };
                         Task::batch([panel, strip])
                     }
@@ -607,13 +687,14 @@ impl App {
             Message::Closed(id) if self.window == Some(id) => {
                 self.window = None;
                 self.controller.visible = false;
-                return self.close_panel();
+                return self.close_menu();
             }
             Message::Closed(id) if self.panel == Some(id) => {
                 self.stop_listening();
                 self.panel = None;
+                self.waiting = None;
             }
-            Message::Closed(_) | Message::Frame => {}
+            Message::Closed(_) | Message::Frame | Message::Fly => {}
         }
         Task::none()
     }
@@ -626,6 +707,16 @@ impl App {
         ];
         if self.panel.is_some() {
             all.push(iced::event::listen_with(typed));
+        }
+        if self.waiting.is_some() {
+            all.push(iced::time::every(Duration::from_millis(25)).map(|_| Message::Reveal));
+        }
+        // Frames for the menu only while something in it is still arriving.
+        let page_moving = self.panel.is_some()
+            && self.waiting.is_none()
+            && panel::moving(self.page_opened);
+        if self.window.is_some() && (strip::menu_moving(&self.scene()) || page_moving) {
+            all.push(iced::time::every(Duration::from_millis(16)).map(|_| Message::Fly));
         }
         if self.window.is_some() && strip::graph_moving(&self.scene()) {
             all.push(iced::time::every(self.graph_frame).map(|_| Message::Frame));
@@ -661,7 +752,10 @@ impl App {
             history: &self.history,
             playing: self.playing.as_ref(),
             art: self.art.as_ref().map(|(_, handle)| handle),
-            menu_open: self.panel.is_some(),
+            menu: self.menu.map(|opened| Open {
+                opened,
+                page: self.panel.map(|_| self.page),
+            }),
             fans: None,
             offered: &Card::ALL,
         }
@@ -675,6 +769,8 @@ impl App {
             themes: &self.styles,
             reading: &self.reading,
             page: self.page,
+            // Nothing has set off while the window cannot be seen.
+            opened: if self.waiting.is_some() { Instant::now() } else { self.page_opened },
             offered: &Card::ALL,
             screens: &self.screens,
             can_reserve: true,

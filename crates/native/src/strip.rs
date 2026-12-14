@@ -9,22 +9,23 @@ use edgemon_core::history::History;
 use edgemon_core::media::{Control, Playing};
 use edgemon_core::sensors::Reading;
 use edgemon_core::theme;
-use edgemon_core::{Command, Controller};
+use edgemon_core::{Command, Controller, Edge, Page};
 use iced::widget::{container, image, Column, Row};
 use iced::{Alignment, Element, Length, Size};
 
 use crate::graph;
 use crate::cards::{self, Style, GAP};
-use crate::controls::{self, FanButtons};
-use crate::panel::Page;
+use crate::controls::{self, FanButtons, Flight};
 
 /// Something pressed, on the strip or its menu.
 #[derive(Debug, Clone)]
 pub enum Action {
-    /// Open the menu panel, or close it.
-    TogglePanel,
-    /// Go to another page of it.
+    /// Open the menu's buttons, or close the menu.
+    ToggleMenu,
+    /// Open a page of the menu; the open one closes.
     Page(Page),
+    /// The open page is this tall.
+    Measured(f32),
     Command(Command),
     Media(Control),
     /// A card was dragged, or stepped, onto another.
@@ -39,6 +40,15 @@ pub enum Action {
     Shortcut(Key),
     /// Nothing to change, only to draw again.
     Redraw,
+}
+
+/// The menu, while it is open.
+#[derive(Debug, Clone, Copy)]
+pub struct Open {
+    /// When its buttons set off.
+    pub opened: Instant,
+    /// The page on show, if one is.
+    pub page: Option<Page>,
 }
 
 /// The buttons for the show and hide key.
@@ -59,8 +69,7 @@ pub struct Scene<'a> {
     pub history: &'a History,
     pub playing: Option<&'a Playing>,
     pub art: Option<&'a image::Handle>,
-    /// The menu panel is open, so its button closes it.
-    pub menu_open: bool,
+    pub menu: Option<Open>,
     /// The Boost button's label, when fan control is set up.
     pub fans: Option<String>,
     /// The cards this build can fill.
@@ -81,9 +90,14 @@ pub fn view<'a>(scene: Scene<'a>, size: Size) -> Element<'a, Action> {
         toggle_auto: Action::Command(Command::FanAuto),
     });
     let along = if vertical { size.height } else { size.width };
-    let room = along - controls::bar_length(fans.is_some(), vertical) - GAP;
-    let toggle = Action::TogglePanel;
-    let bar = controls::bar(look, fans, scene.menu_open, toggle, cross, vertical);
+    let mut room = along - controls::bar_length(fans.is_some(), vertical) - GAP;
+    let toggle = Action::ToggleMenu;
+    let bar = controls::bar(look, fans, scene.menu.is_some(), toggle, cross, vertical);
+    // The cards make way for the menu's buttons.
+    let menu = scene.menu.map(|open| {
+        room -= buttons_length(vertical) + GAP;
+        page_buttons(look, config.edge, open, cross)
+    });
 
     let past = Some((scene.history, Instant::now()));
     let panels = panels(config, scene.offered, scene.reading, scene.playing, past);
@@ -98,6 +112,7 @@ pub fn view<'a>(scene: Scene<'a>, size: Size) -> Element<'a, Action> {
     if vertical {
         Column::new()
             .push(body.center_x(Length::Fill))
+            .push(menu)
             .push(bar)
             .spacing(GAP)
             .width(Length::Fill)
@@ -106,12 +121,79 @@ pub fn view<'a>(scene: Scene<'a>, size: Size) -> Element<'a, Action> {
     } else {
         Row::new()
             .push(body.center_y(Length::Fill))
+            .push(menu)
             .push(bar)
             .spacing(GAP)
             .height(Length::Fill)
             .align_y(Alignment::Center)
             .into()
     }
+}
+
+/// A page button's size along the strip: its height on a side strip, its width
+/// on a top or bottom one.
+const PAGE_HEIGHT: f32 = 26.0;
+const PAGE_WIDTH: f32 = 64.0;
+
+fn button_along(vertical: bool) -> f32 {
+    if vertical {
+        PAGE_HEIGHT
+    } else {
+        PAGE_WIDTH
+    }
+}
+
+fn buttons_length(vertical: bool) -> f32 {
+    let count = Page::ALL.len() as f32;
+    count * button_along(vertical) + (count - 1.0) * GAP
+}
+
+/// How far a page's button is from the end of the strip that has the menu
+/// button: where its page lines up.
+pub fn button_end(page: Page, fans: bool, vertical: bool) -> f32 {
+    let at = Page::ALL.iter().position(|p| *p == page).unwrap_or(0);
+    let after = (Page::ALL.len() - 1 - at) as f32;
+    let bar = controls::bar_length(fans, vertical);
+    cards::MARGIN + bar + GAP + after * (button_along(vertical) + GAP)
+}
+
+/// A button for each page, flying in one by one to stack against the menu button.
+fn page_buttons<'a>(look: &Style, edge: Edge, open: Open, cross: f32) -> Element<'a, Action> {
+    let vertical = edge.is_vertical();
+    let flight = Flight {
+        elapsed: open.opened.elapsed().as_secs_f32() * 1000.0,
+        distance: cross + 16.0,
+        sideways: vertical,
+        // In from the screen edge the strip is on.
+        from: if matches!(edge, Edge::Left | Edge::Top) { -1.0 } else { 1.0 },
+    };
+    let size = if vertical {
+        (Length::Fixed(cross), PAGE_HEIGHT)
+    } else {
+        (Length::Fixed(PAGE_WIDTH), cross.min(40.0))
+    };
+    let last = Page::ALL.len() - 1;
+    let buttons = Page::ALL.into_iter().enumerate().map(|(at, page)| {
+        let chosen = open.page == Some(page);
+        let button = controls::chip(look, page.name(), chosen, true, size, Action::Page(page));
+        flight.fly(last - at, button)
+    });
+    if vertical {
+        Column::with_children(buttons.collect::<Vec<_>>()).spacing(GAP).into()
+    } else {
+        Row::with_children(buttons.collect::<Vec<_>>())
+            .spacing(GAP)
+            .align_y(Alignment::Center)
+            .into()
+    }
+}
+
+/// True while the menu's buttons are still arriving, so more frames are needed.
+pub fn menu_moving(scene: &Scene) -> bool {
+    scene.menu.is_some_and(|open| {
+        let since = open.opened.elapsed().as_secs_f32() * 1000.0;
+        since < controls::arrival(Page::ALL.len()) + 50.0
+    })
 }
 
 /// The chosen cards, leaving out any this build cannot fill.
@@ -270,7 +352,7 @@ mod tests {
             history: &history,
             playing: None,
             art: None,
-            menu_open: false,
+            menu: None,
             fans: None,
             offered: &Card::ALL,
         };
@@ -322,7 +404,7 @@ mod tests {
             history: &history,
             playing: None,
             art: None,
-            menu_open: false,
+            menu: None,
             fans: None,
             offered: &Card::ALL,
         };
@@ -393,7 +475,7 @@ mod tests {
                         history,
                         playing: Some(playing),
                         art: None,
-                        menu_open: false,
+                        menu: None,
                         fans: None,
                         offered: &Card::ALL,
                     };
@@ -415,5 +497,79 @@ mod tests {
         let shot = screen.snapshot(&Theme::Dark).expect("drawing");
         let file = std::path::Path::new(&folder).join("spacing.png");
         assert!(shot.matches_image(file).expect("saving"));
+    }
+
+    /// A strip with its menu open, `since` after ☰ was pressed.
+    fn with_menu<'a>(
+        config: &'a Config,
+        all: &'a [Style],
+        reading: &'a Reading,
+        history: &'a History,
+        since: u64,
+    ) -> Scene<'a> {
+        Scene {
+            config,
+            look: &all[0],
+            reading,
+            history,
+            playing: None,
+            art: None,
+            menu: Some(Open {
+                opened: Instant::now() - Duration::from_millis(since),
+                page: Some(Page::Themes),
+            }),
+            fans: None,
+            offered: &Card::ALL,
+        }
+    }
+
+    #[test]
+    fn each_page_button_sits_where_its_page_will_open() {
+        let config = Config { edge: Edge::Right, ..Config::default() };
+        let all = styles(&config);
+        let (history, reading) = (History::default(), Reading::default());
+        let size = Size::new(96.0, 800.0);
+        for page in Page::ALL {
+            let scene = with_menu(&config, &all, &reading, &history, 5000);
+            let strip = view(scene, size);
+            let mut screen =
+                iced_test::Simulator::with_size(iced::Settings::default(), size, strip);
+            // The strip is padded in its window, which the offset counts.
+            let bottom = size.height - (button_end(page, false, true) - cards::MARGIN);
+            screen.point_at(Point::new(48.0, bottom - PAGE_HEIGHT / 2.0));
+            screen.simulate(iced_test::simulator::click());
+            let said: Vec<Action> = screen.into_messages().collect();
+            assert!(matches!(said[..], [Action::Page(p)] if p == page), "{page:?}: {said:?}");
+        }
+    }
+
+    /// The buttons on their way in and arrived, on a side strip and a top one.
+    #[test]
+    fn menu_snapshots() {
+        let Some(folder) = std::env::var_os("EDGEMON_SNAPSHOTS") else {
+            return;
+        };
+        let side = Config { edge: Edge::Right, ..Config::default() };
+        let all = styles(&side);
+        let history = History::default();
+        let reading = {
+            use edgemon_core::sensors::Sensors;
+            edgemon_core::sensors::Mock::default().read(true)
+        };
+        let folder = std::path::Path::new(&folder);
+        for (name, since) in [("menu-flying.png", 100), ("menu-open.png", 5000)] {
+            let size = Size::new(96.0, 873.0);
+            let strip = view(with_menu(&side, &all, &reading, &history, since), size);
+            let mut screen =
+                iced_test::Simulator::with_size(iced::Settings::default(), size, strip);
+            let shot = screen.snapshot(&Theme::Dark).expect("drawing");
+            assert!(shot.matches_image(folder.join(name)).expect("saving"));
+        }
+        let top = Config { edge: Edge::Top, ..Config::default() };
+        let size = Size::new(1470.0, 96.0);
+        let strip = view(with_menu(&top, &all, &reading, &history, 5000), size);
+        let mut screen = iced_test::Simulator::with_size(iced::Settings::default(), size, strip);
+        let shot = screen.snapshot(&Theme::Dark).expect("drawing");
+        assert!(shot.matches_image(folder.join("menu-top.png")).expect("saving"));
     }
 }

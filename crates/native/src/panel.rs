@@ -1,20 +1,21 @@
-//! The menu: a panel that opens beside the strip, with a page each for the
-//! cards, the themes, where the strip sits and everything else. The strip stays
-//! on show behind it, so a change can be seen as it is made.
+//! The menu's pages: the cards, the themes, where the strip sits and everything
+//! else. A button on the strip opens each one beside it, as tall as its
+//! contents, and its blocks fly in to stack up.
+
+use std::time::Instant;
 
 use edgemon_core::config::{Card, Config, Dial, THICKNESS};
 use edgemon_core::sensors::Reading;
 use edgemon_core::theme::WALLPAPER;
-use edgemon_core::{Command, Edge};
-use iced::widget::{button, column, container, row, scrollable, text, toggler, Column, Row, Space};
+use edgemon_core::{Command, Edge, Page};
+use iced::widget::{column, container, row, scrollable, sensor, text, toggler, Column, Row, Space};
 use iced::{Alignment, Border, Color, Element, Length};
 
 use crate::cards::{self, Style};
-use crate::controls::{self, Tile};
-use crate::icons::{icon, Icon};
+use crate::controls::{self, Flight, Tile};
 use crate::strip::{Action, Key};
 
-/// How big the panel is, where the screen allows it.
+/// How wide a page is, and how tall at most.
 pub const WIDTH: u32 = 320;
 pub const HEIGHT: u32 = 600;
 
@@ -23,28 +24,6 @@ const PAD: f32 = 12.0;
 const LANE: f32 = 10.0;
 /// How wide the contents of a page are.
 const INSIDE: f32 = WIDTH as f32 - 2.0 * PAD - LANE;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum Page {
-    #[default]
-    Cards,
-    Themes,
-    Position,
-    Settings,
-}
-
-impl Page {
-    pub const ALL: [Self; 4] = [Self::Cards, Self::Themes, Self::Position, Self::Settings];
-
-    fn name(self) -> &'static str {
-        match self {
-            Self::Cards => "Cards",
-            Self::Themes => "Themes",
-            Self::Position => "Position",
-            Self::Settings => "Settings",
-        }
-    }
-}
 
 /// How the show and hide key can be changed from here.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -79,6 +58,8 @@ pub struct Scene<'a> {
     pub themes: &'a [Style],
     pub reading: &'a Reading,
     pub page: Page,
+    /// When the page's blocks set off.
+    pub opened: Instant,
     /// The cards this build can fill.
     pub offered: &'a [Card],
     /// Monitor names, as the desktop reports them.
@@ -94,15 +75,49 @@ pub struct Scene<'a> {
     pub fans: bool,
 }
 
+/// How many blocks can be seen at once; those further down do not need to take
+/// their turn.
+const SEEN: usize = 8;
+
+/// True while a page that set off then is still arriving.
+pub fn moving(opened: Instant) -> bool {
+    opened.elapsed().as_secs_f32() * 1000.0 < controls::arrival(SEEN) + 50.0
+}
+
+/// How tall the page's window has to be for contents of this height.
+pub fn fitted(contents: f32) -> u32 {
+    ((contents + 2.0 * PAD).ceil() as u32).clamp(80, HEIGHT)
+}
+
 pub fn view<'a>(scene: Scene<'a>) -> Element<'a, Action> {
     let look = scene.look;
-    let page = match scene.page {
+    let blocks = match scene.page {
         Page::Cards => cards_page(&scene),
         Page::Themes => themes_page(&scene),
         Page::Position => position_page(&scene),
         Page::Settings => settings_page(&scene),
     };
-    let list = scrollable(container(page).width(INSIDE))
+    let flight = Flight {
+        elapsed: scene.opened.elapsed().as_secs_f32() * 1000.0,
+        distance: WIDTH as f32,
+        sideways: true,
+        // From the side the strip is on; a top or bottom one's button is at the right.
+        from: if scene.config.edge == Edge::Left { -1.0 } else { 1.0 },
+    };
+    // The lowest block goes first, so they stack upwards.
+    let seen = blocks.len().min(SEEN);
+    let blocks = blocks
+        .into_iter()
+        .enumerate()
+        .map(|(at, block)| flight.fly(seen.saturating_sub(at + 1), block));
+    let page = Column::with_children(blocks.collect::<Vec<_>>()).spacing(10).width(INSIDE);
+    // The window is made to fit, so say how tall the contents are.
+    let page = sensor(page)
+        .on_show(|size| Action::Measured(size.height))
+        .on_resize(|size| Action::Measured(size.height));
+    // A scrolled area stretches what is in it to its own height; the container
+    // lets the contents keep theirs, so that is what gets measured.
+    let list = scrollable(container(page))
         .width(Length::Fill)
         .height(Length::Fill)
         .direction(scrollable::Direction::Vertical(
@@ -112,17 +127,17 @@ pub fn view<'a>(scene: Scene<'a>) -> Element<'a, Action> {
         .on_scroll(|_| Action::Redraw)
         .style(scroll_bar(look));
 
-    // Each page gets its own place among the children, so each starts at the top.
+    // Each page gets its own place among the children, so each starts at the top
+    // and is measured afresh.
     let place = Page::ALL.iter().position(|p| *p == scene.page).unwrap_or(0);
     let mut body = Column::new();
     for _ in 0..place {
         body = body.push(Space::new().height(0));
     }
-    let body = body.push(list);
 
     let radius = if cfg!(target_os = "macos") { cards::WINDOW_RADIUS } else { 0.0 };
     let (background, edge) = (look.background, look.border);
-    container(column![header(look, scene.page), body].spacing(10))
+    container(body.push(list))
         .padding(PAD)
         .width(Length::Fill)
         .height(Length::Fill)
@@ -132,25 +147,6 @@ pub fn view<'a>(scene: Scene<'a>) -> Element<'a, Action> {
             ..Default::default()
         })
         .into()
-}
-
-/// The four page names, and a button that closes the panel.
-fn header<'a>(look: &Style, open: Page) -> Element<'a, Action> {
-    let mut tabs = Row::new().spacing(4).align_y(Alignment::Center);
-    for page in Page::ALL {
-        tabs = tabs.push(chip(look, page.name(), page == open, Length::Fill, Action::Page(page)));
-    }
-    let close = button(
-        container(icon(Icon::Close, look.text, 11.0, 11.0))
-            .center_x(Length::Fill)
-            .center_y(Length::Fill),
-    )
-    .width(26)
-    .height(CHIP)
-    .padding(0)
-    .style(controls::button_style(look, true))
-    .on_press(Action::TogglePanel);
-    tabs.push(close).into()
 }
 
 const CHIP: f32 = 26.0;
@@ -163,34 +159,7 @@ fn chip<'a>(
     width: Length,
     message: Action,
 ) -> Element<'a, Action> {
-    let (rest, lit) = (look.button, look.button_hover);
-    let (ring, bright, quiet) = (look.arc_from, look.text, look.dim);
-    let radius = controls::radius(look);
-    button(
-        container(
-            text(label.to_string()).size(11).font(look.font).wrapping(text::Wrapping::None),
-        )
-        .center_x(Length::Fill)
-        .center_y(Length::Fill),
-    )
-    .width(width)
-    .height(CHIP)
-    .padding(0)
-    .style(move |_theme, status| {
-        let over = matches!(status, button::Status::Hovered | button::Status::Pressed);
-        button::Style {
-            background: Some(if chosen || over { lit } else { rest }.into()),
-            text_color: if chosen || over { bright } else { quiet },
-            border: Border {
-                radius: radius.into(),
-                width: if chosen { 1.5 } else { 0.0 },
-                color: ring,
-            },
-            ..Default::default()
-        }
-    })
-    .on_press(message)
-    .into()
+    controls::chip(look, label, chosen, false, (width, CHIP), message)
 }
 
 /// A row of chips of equal width. Pressing the chosen one does nothing.
@@ -322,15 +291,14 @@ fn listed(scene: &Scene) -> (Vec<Card>, Vec<Card>) {
     (shown, hidden)
 }
 
-fn cards_page<'a>(scene: &Scene) -> Element<'a, Action> {
+fn cards_page<'a>(scene: &Scene) -> Vec<Element<'a, Action>> {
     let look = scene.look;
     let (shown, hidden) = listed(scene);
-    let mut page = Column::new().spacing(8);
-    page = page.push(plate(
-        look,
-        switch(look, "Details under dials", scene.config.details, Action::Command(Command::Details)),
-    ));
-    page = page.push(title(look, "On the strip, in order"));
+    let details = Action::Command(Command::Details);
+    let mut page = vec![
+        plate(look, switch(look, "Details under dials", scene.config.details, details)),
+        title(look, "On the strip, in order"),
+    ];
     for (at, &card) in shown.iter().enumerate() {
         let toggle = Action::Command(Command::ToggleCard(card));
         let arrow = |label: &str, to: Option<&Card>| -> Element<'a, Action> {
@@ -367,17 +335,17 @@ fn cards_page<'a>(scene: &Scene) -> Element<'a, Action> {
                 ],
             ));
         }
-        page = page.push(plate(look, block.into()));
+        page.push(plate(look, block.into()));
     }
     if !hidden.is_empty() {
-        page = page.push(title(look, "Switched off"));
+        page.push(title(look, "Switched off"));
         for card in hidden {
             let toggle = Action::Command(Command::ToggleCard(card));
-            page = page.push(plate(look, switch(look, card_label(card), false, toggle)));
+            page.push(plate(look, switch(look, card_label(card), false, toggle)));
         }
     }
-    page = page.push(hint(look, "You can also press and hold a card on the strip, then drag it."));
-    page.into()
+    page.push(hint(look, "You can also press and hold a card on the strip, then drag it."));
+    page
 }
 
 /// A tile for every theme, and one to make the wallpaper theme if it is new.
@@ -408,11 +376,11 @@ fn tiles<'a>(scene: &Scene<'a>) -> Vec<Tile<'a, Action>> {
 const TILE_GAP: f32 = 8.0;
 const TILE_HEIGHT: f32 = 104.0;
 
-fn themes_page<'a>(scene: &Scene<'a>) -> Element<'a, Action> {
+fn themes_page<'a>(scene: &Scene<'a>) -> Vec<Element<'a, Action>> {
     let look = scene.look;
-    let mut page = Column::new().spacing(TILE_GAP);
+    let mut page = Vec::new();
     if look.id == WALLPAPER {
-        page = page.push(section(
+        page.push(section(
             look,
             "Colours from your wallpaper",
             choose(
@@ -428,12 +396,12 @@ fn themes_page<'a>(scene: &Scene<'a>) -> Element<'a, Action> {
     let mut tiles = tiles(scene).into_iter().peekable();
     while tiles.peek().is_some() {
         let pair = tiles.by_ref().take(2).map(|one| controls::tile(one, (width, TILE_HEIGHT)));
-        page = page.push(Row::with_children(pair.collect::<Vec<_>>()).spacing(TILE_GAP));
+        page.push(Row::with_children(pair.collect::<Vec<_>>()).spacing(TILE_GAP).into());
     }
-    page.into()
+    page
 }
 
-fn position_page<'a>(scene: &Scene) -> Element<'a, Action> {
+fn position_page<'a>(scene: &Scene) -> Vec<Element<'a, Action>> {
     let look = scene.look;
     let config = scene.config;
 
@@ -473,12 +441,11 @@ fn position_page<'a>(scene: &Scene) -> Element<'a, Action> {
         (name.to_string(), config.thickness == width, message)
     });
 
-    let mut page = column![
+    let mut page = vec![
         section(look, "Edge of the screen", container(screen).center_x(Length::Fill).into()),
         section(look, "Window", docked),
         section(look, "Size", choose(look, sizes.collect())),
-    ]
-    .spacing(14);
+    ];
 
     if scene.screens.len() > 1 {
         let current = config.monitor.as_ref().unwrap_or(&scene.screens[0]);
@@ -492,7 +459,7 @@ fn position_page<'a>(scene: &Scene) -> Element<'a, Action> {
             };
             list = list.push(chip(look, name, chosen, Length::Fill, message));
         }
-        page = page.push(section(look, "Screen", list.into()));
+        page.push(section(look, "Screen", list.into()));
     }
 
     if scene.can_reserve {
@@ -509,7 +476,7 @@ fn position_page<'a>(scene: &Scene) -> Element<'a, Action> {
                 "Not allowed yet: switch EdgeMon on in System Settings > Privacy & Security > Accessibility.",
             ));
         }
-        page = page.push(section(look, "Other windows", plate(look, block.into())));
+        page.push(section(look, "Other windows", plate(look, block.into())));
     }
 
     let mut hide = column![chip(
@@ -523,10 +490,11 @@ fn position_page<'a>(scene: &Scene) -> Element<'a, Action> {
     if let Some(keys) = &scene.shortcut.keys {
         hide = hide.push(hint(look, format!("{keys} brings it back.")));
     }
-    page.push(hide).into()
+    page.push(hide.into());
+    page
 }
 
-fn settings_page<'a>(scene: &Scene) -> Element<'a, Action> {
+fn settings_page<'a>(scene: &Scene) -> Vec<Element<'a, Action>> {
     let look = scene.look;
     let config = scene.config;
     let startup = plate(
@@ -568,20 +536,19 @@ fn settings_page<'a>(scene: &Scene) -> Element<'a, Action> {
         let message = Action::Command(Command::ClockFormat);
         (label.to_string(), config.clock_12h == twelve, message)
     };
-    let mut page = column![
+    let mut page = vec![
         startup,
         section(look, "Show or hide key", plate(look, key.into())),
         section(look, "Clock", choose(look, vec![clock("24-hour", false), clock("12-hour", true)])),
-    ]
-    .spacing(14);
+    ];
     if scene.fans {
         let toggle = Action::Command(Command::FanAuto);
         let boost = plate(look, switch(look, "Boost by itself when hot", config.fan_auto, toggle));
-        page = page.push(section(look, "Fans", boost));
+        page.push(section(look, "Fans", boost));
     }
-    page.push(chip(look, "Quit EdgeMon", false, Length::Fill, Action::Command(Command::Quit)))
-        .push(hint(look, concat!("EdgeMon ", env!("CARGO_PKG_VERSION"))))
-        .into()
+    page.push(chip(look, "Quit EdgeMon", false, Length::Fill, Action::Command(Command::Quit)));
+    page.push(hint(look, concat!("EdgeMon ", env!("CARGO_PKG_VERSION"))));
+    page
 }
 
 #[cfg(test)]
@@ -609,6 +576,8 @@ mod tests {
             themes,
             reading,
             page,
+            // Long arrived.
+            opened: Instant::now() - std::time::Duration::from_secs(5),
             offered: &Card::ALL,
             screens,
             can_reserve: true,
@@ -637,20 +606,36 @@ mod tests {
     }
 
     #[test]
-    fn the_page_names_and_close_button_answer() {
+    fn a_page_says_how_tall_it_is() {
+        let themes = strip::styles(&Config::default());
+        let reading = mock();
         let config = Config::default();
-        let middle = PAD + CHIP / 2.0;
-        let said = click(Page::Cards, &config, Point::new(PAD + 80.0, middle));
-        assert!(matches!(said[..], [Action::Page(Page::Themes)]), "{said:?}");
-        let said = click(Page::Cards, &config, Point::new(WIDTH as f32 - PAD - 13.0, middle));
-        assert!(matches!(said[..], [Action::TogglePanel]), "{said:?}");
+        let size = Size::new(WIDTH as f32, HEIGHT as f32);
+        let heights = Page::ALL.map(|page| {
+            let panel = view(scene(&config, &themes, &reading, &[], page));
+            let mut screen =
+                iced_test::Simulator::with_size(iced::Settings::default(), size, panel);
+            screen.simulate([iced::Event::Window(iced::window::Event::RedrawRequested(
+                Instant::now(),
+            ))]);
+            let said: Vec<Action> = screen.into_messages().collect();
+            // A page that overflows also reports its scroll position.
+            let height = said.iter().find_map(|action| match action {
+                Action::Measured(height) => Some(*height),
+                _ => None,
+            });
+            height.unwrap_or_else(|| panic!("{page:?} said {said:?}"))
+        });
+        // The cards fill the most and scroll; the settings are a short page.
+        assert!(heights[0] > HEIGHT as f32, "{heights:?}");
+        assert!(fitted(heights[0]) == HEIGHT && fitted(heights[3]) < HEIGHT, "{heights:?}");
     }
 
     #[test]
     fn an_edge_is_picked_directly() {
         let config = Config::default();
         // "Left", in the row of the edge picker.
-        let said = click(Page::Position, &config, Point::new(70.0, 105.0));
+        let said = click(Page::Position, &config, Point::new(70.0, 71.0));
         assert!(
             matches!(said[..], [Action::Command(Command::Dock(Edge::Left))]),
             "{said:?}"
@@ -668,9 +653,23 @@ mod tests {
         let shot = |name: &str, config: &Config| {
             let themes = strip::styles(config);
             let pages = Page::ALL.map(|page| {
+                let size = Size::new(WIDTH as f32, HEIGHT as f32);
+                let panel = view(scene(config, &themes, &reading, &screens, page));
+                let mut screen =
+                    iced_test::Simulator::with_size(iced::Settings::default(), size, panel);
+                screen.simulate([iced::Event::Window(iced::window::Event::RedrawRequested(
+                    Instant::now(),
+                ))]);
+                let tall = screen
+                    .into_messages()
+                    .find_map(|action| match action {
+                        Action::Measured(contents) => Some(fitted(contents)),
+                        _ => None,
+                    })
+                    .unwrap_or(HEIGHT);
                 container(view(scene(config, &themes, &reading, &screens, page)))
                     .width(WIDTH as f32)
-                    .height(HEIGHT as f32)
+                    .height(tall as f32)
                     .into()
             });
             let row: Element<'_, Action> =

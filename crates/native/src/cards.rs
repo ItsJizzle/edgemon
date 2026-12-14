@@ -3,7 +3,9 @@
 //! list. Colours and shapes come from the theme.
 
 use std::cell::RefCell;
+use std::collections::hash_map::DefaultHasher;
 use std::f32::consts::PI;
+use std::hash::{Hash, Hasher};
 use std::time::Instant;
 
 use edgemon_core::config::{Card, Config, Dial};
@@ -1272,35 +1274,36 @@ pub struct Swatch<'a> {
     pub unset: bool,
 }
 
-impl<Message> canvas::Program<Message> for Swatch<'_> {
-    type State = ();
+impl Swatch<'_> {
+    /// Changes when the picture has to be drawn again.
+    fn looks(&self) -> u64 {
+        let style = self.style;
+        let mut hasher = DefaultHasher::new();
+        (&style.id, &self.name, self.unset).hash(&mut hasher);
+        for colour in [style.panel, style.text, style.dim, style.arc_from, style.arc_to] {
+            colour.into_rgba8().hash(&mut hasher);
+        }
+        hasher.finish()
+    }
 
-    fn draw(
-        &self,
-        _state: &(),
-        renderer: &Renderer,
-        _theme: &Theme,
-        bounds: Rectangle,
-        _cursor: mouse::Cursor,
-    ) -> Vec<canvas::Geometry> {
-        let mut frame = canvas::Frame::new(renderer, bounds.size());
-        let (style, width, height) = (self.style, bounds.width, bounds.height);
+    fn paint(&self, frame: &mut canvas::Frame) {
+        let (style, width, height) = (self.style, frame.width(), frame.height());
         if style.cyber && !self.unset {
-            cyber_panel(&mut frame, style, width, height, 1.0);
+            cyber_panel(frame, style, width, height, 1.0);
         } else {
             let shape = canvas::Path::rounded_rectangle(
                 Point::ORIGIN,
-                bounds.size(),
+                Size::new(width, height),
                 style.corner.min(8.0).into(),
             );
             frame.fill(&shape, style.panel);
         }
-        let mut pen = Pen { frame: &mut frame, style, origin: Point::ORIGIN };
+        let mut pen = Pen { frame, style, origin: Point::ORIGIN };
         let middle = width / 2.0;
         if self.unset {
             pen.centred(&self.name, middle, height / 2.0 - 6.0, width - 6.0, style.text, 10.0);
             pen.centred("pick colour", middle, height / 2.0 + 7.0, width - 6.0, style.dim, 9.0);
-            return vec![frame.into_geometry()];
+            return;
         }
         // A large tile has room to keep the dial off its top edge.
         let top = if height >= 80.0 { 7.0 } else { 0.0 };
@@ -1322,7 +1325,27 @@ impl<Message> canvas::Program<Message> for Swatch<'_> {
                 pen.frame.fill_rectangle(at, Size::new(each + 0.5, 3.0), colour);
             }
         }
-        vec![frame.into_geometry()]
+    }
+}
+
+impl<Message> canvas::Program<Message> for Swatch<'_> {
+    /// The picture is kept: a graph moving on the strip redraws this window
+    /// too, and the previews would cost more than the graph.
+    type State = (std::cell::Cell<u64>, canvas::Cache);
+
+    fn draw(
+        &self,
+        (drawn, cache): &Self::State,
+        renderer: &Renderer,
+        _theme: &Theme,
+        bounds: Rectangle,
+        _cursor: mouse::Cursor,
+    ) -> Vec<canvas::Geometry> {
+        let looks = self.looks();
+        if drawn.replace(looks) != looks {
+            cache.clear();
+        }
+        vec![cache.draw(renderer, bounds.size(), |frame| self.paint(frame))]
     }
 }
 

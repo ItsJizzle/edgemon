@@ -12,7 +12,7 @@ use edgemon_core::mpris;
 use edgemon_core::picker;
 use edgemon_core::sensors::{self, Reading, Sensors};
 use edgemon_core::theme::Rgb;
-use edgemon_core::{Command, Controller, Edge, Effect};
+use edgemon_core::{Command, Controller, Edge, Effect, Page};
 use futures::channel::mpsc::{unbounded, UnboundedReceiver};
 use futures::channel::oneshot;
 use futures::{Stream, StreamExt};
@@ -29,8 +29,8 @@ use iced_exwlshell::to_layer_message;
 use iced_wayland_subscriber::shell::{self, ShellEvent, ShellReceiver};
 
 use crate::cards::{self, Style};
-use crate::panel::{self, Change, Page};
-use crate::strip::{self, Action, Key, Scene, Slide};
+use crate::panel::{self, Change};
+use crate::strip::{self, Action, Key, Open, Scene, Slide};
 
 const VARIANT: &str = "native";
 const APP_ID: &str = "app.edgemon.Native";
@@ -68,8 +68,11 @@ enum Message {
     Frame,
     /// Only to have everything painted again.
     Redraw,
-    TogglePanel,
+    /// Another frame of the menu flying in.
+    Fly,
+    ToggleMenu,
     Page(Page),
+    Measured(f32),
     Dial(Card, Dial),
     Startup(bool),
     Shortcut(Key),
@@ -94,8 +97,9 @@ enum Message {
 impl From<Action> for Message {
     fn from(action: Action) -> Self {
         match action {
-            Action::TogglePanel => Self::TogglePanel,
+            Action::ToggleMenu => Self::ToggleMenu,
             Action::Page(page) => Self::Page(page),
+            Action::Measured(height) => Self::Measured(height),
             Action::Dial(card, dial) => Self::Dial(card, dial),
             Action::Startup(on) => Self::Startup(on),
             Action::Shortcut(key) => Self::Shortcut(key),
@@ -115,9 +119,14 @@ struct App {
     history: History,
     /// How long between graph frames, worked out from each new reading.
     graph_frame: Duration,
-    /// The menu's surface, while it is open, and the page it is on.
+    /// When the menu's buttons set off; `None` while the menu is closed.
+    menu: Option<Instant>,
+    /// The open page's surface, the page, when its blocks set off and how tall
+    /// it has said it is.
     panel: Option<window::Id>,
     page: Page,
+    page_opened: Instant,
+    height: u32,
     /// EdgeMon starts when you log in.
     startup: bool,
     window: Option<window::Id>,
@@ -215,8 +224,11 @@ impl App {
             reading: Reading::default(),
             history: History::default(),
             graph_frame: crate::graph::CALM,
+            menu: None,
             panel: None,
             page: Page::default(),
+            page_opened: Instant::now(),
+            height: panel::HEIGHT,
             startup: autostart::enabled(APP_ID),
             window: None,
             slide: None,
@@ -408,45 +420,69 @@ impl App {
         task
     }
 
-    /// Open the menu in its own surface beside the strip.
+    /// The page's height, kept to what the monitor leaves room for, and where a
+    /// docked one goes: level with its button on the strip.
+    fn panel_place(&self) -> (u32, Anchor, Margin) {
+        let config = &self.controller.config;
+        let thickness = config.thickness;
+        let vertical = config.edge.is_vertical();
+        let own = config.monitor.as_ref().or(self.output.as_ref());
+        let area = self.areas.iter().find(|(name, _)| own.is_none_or(|own| own == name));
+        // Room is left for the desktop's own panel, which is not known here.
+        let taken = if vertical { 60 } else { thickness + 60 };
+        let height = area
+            .map_or(self.height, |(_, area)| (area[3] as u32).saturating_sub(taken))
+            .min(self.height)
+            .max(80);
+
+        // With room reserved the desktop already puts it beyond the strip.
+        let aside = 8 + if config.reserve { 0 } else { thickness as i32 };
+        let fans = self.fan_state.ready;
+        let mut end = strip::button_end(self.page, fans, vertical) as i32;
+        if let Some((_, area)) = area {
+            // A tall page near the end would run off the screen.
+            let most = if vertical {
+                area[3] as i32 - height as i32 - 60
+            } else {
+                area[2] as i32 - panel::WIDTH as i32
+            };
+            end = end.min(most.max(0));
+        }
+        let mut margin = Margin::default();
+        let anchor = match config.edge {
+            Edge::Left => {
+                margin.left = aside;
+                margin.bottom = end;
+                Anchor::Left | Anchor::Bottom
+            }
+            Edge::Right => {
+                margin.right = aside;
+                margin.bottom = end;
+                Anchor::Right | Anchor::Bottom
+            }
+            Edge::Top => {
+                margin.top = aside;
+                margin.right = end;
+                Anchor::Top | Anchor::Right
+            }
+            Edge::Bottom => {
+                margin.bottom = aside;
+                margin.right = end;
+                Anchor::Bottom | Anchor::Right
+            }
+        };
+        (height, anchor, margin)
+    }
+
+    /// Open the menu's current page in its own surface beside the strip.
     fn open_panel(&mut self) -> Task<Message> {
         if self.window.is_none() || self.panel.is_some() {
             return Task::none();
         }
+        self.page_opened = Instant::now();
+        let (height, anchor, margin) = self.panel_place();
         let config = &self.controller.config;
-        let thickness = config.thickness;
-        // As tall as the monitor leaves room for.
-        let own = config.monitor.as_ref().or(self.output.as_ref());
-        let screen = self.areas.iter().find(|(name, _)| own.is_none_or(|own| own == name));
-        let taken = if config.edge.is_vertical() { 60 } else { thickness + 60 };
-        let height = screen
-            .map_or(panel::HEIGHT, |(_, area)| (area[3] as u32).saturating_sub(taken))
-            .clamp(240, panel::HEIGHT);
-
         let (id, task) = if config.pinned {
-            // With room reserved the desktop already puts it beyond the strip.
-            let gap = 8;
-            let aside = gap + if config.reserve { 0 } else { thickness as i32 };
-            let mut margin = Margin::default();
-            // Level with the end of the strip that has the menu button.
-            let anchor = match config.edge {
-                Edge::Left => {
-                    margin.left = aside;
-                    Anchor::Left | Anchor::Bottom
-                }
-                Edge::Right => {
-                    margin.right = aside;
-                    Anchor::Right | Anchor::Bottom
-                }
-                Edge::Top => {
-                    margin.top = aside;
-                    Anchor::Top | Anchor::Right
-                }
-                Edge::Bottom => {
-                    margin.bottom = aside;
-                    Anchor::Bottom | Anchor::Right
-                }
-            };
             Message::layershell_open(NewLayerShellSettings {
                 anchor,
                 size: LayerSize::px(panel::WIDTH, height),
@@ -464,15 +500,28 @@ impl App {
             })
         } else {
             // Wayland does not say where a floating window is, so the desktop
-            // puts this one where it likes.
+            // puts this one where it likes, and it keeps its full height.
             Message::base_window_open(IcedXdgWindowSettings {
-                size: Some(PixelSize::px(panel::WIDTH, height)),
+                size: Some(PixelSize::px(panel::WIDTH, panel::HEIGHT)),
                 app_id: Some(APP_ID.into()),
                 ..Default::default()
             })
         };
         self.panel = Some(id);
         task
+    }
+
+    /// Fit a docked page to its contents and line it up with its button.
+    fn fit_panel(&self) -> Task<Message> {
+        let Some(id) = self.panel.filter(|_| self.controller.config.pinned) else {
+            return Task::none();
+        };
+        let (height, anchor, margin) = self.panel_place();
+        let size = LayerSize::px(panel::WIDTH, height);
+        Task::batch([
+            Task::done(Message::LayoutChange { id, anchor, size }),
+            Task::done(Message::MarginChange { id, margin }),
+        ])
     }
 
     fn close_panel(&mut self) -> Task<Message> {
@@ -482,12 +531,38 @@ impl App {
         }
     }
 
-    fn toggle_panel(&mut self) -> Task<Message> {
-        if self.panel.is_some() {
-            self.close_panel()
-        } else {
-            self.open_panel()
+    /// Open the menu at a page, or close that page if it is the one open.
+    fn show_page(&mut self, page: Page) -> Task<Message> {
+        if self.window.is_none() {
+            return Task::none();
         }
+        self.menu.get_or_insert_with(Instant::now);
+        if self.panel.is_some() && self.page == page {
+            return self.close_panel();
+        }
+        self.page = page;
+        if self.panel.is_none() {
+            self.height = panel::HEIGHT;
+            return self.open_panel();
+        }
+        // The surface is there: the new page flies in and says its own height.
+        self.page_opened = Instant::now();
+        self.fit_panel()
+    }
+
+    fn close_menu(&mut self) -> Task<Message> {
+        self.menu = None;
+        self.close_panel()
+    }
+
+    fn toggle_menu(&mut self) -> Task<Message> {
+        if self.menu.is_some() {
+            return self.close_menu();
+        }
+        if self.window.is_some() {
+            self.menu = Some(Instant::now());
+        }
+        Task::none()
     }
 
     /// Processes are only listed while their card is on the strip.
@@ -584,8 +659,15 @@ impl App {
                 self.report_to_fans();
             }
             Message::Fans(state) => self.fan_state = state,
-            Message::TogglePanel => return self.toggle_panel(),
-            Message::Page(page) => self.page = page,
+            Message::ToggleMenu => return self.toggle_menu(),
+            Message::Page(page) => return self.show_page(page),
+            Message::Measured(height) => {
+                let height = panel::fitted(height);
+                if height != self.height {
+                    self.height = height;
+                    return self.fit_panel();
+                }
+            }
             Message::Dial(card, dial) => self.controller.set_dial(card, dial),
             Message::Startup(on) => {
                 if let Err(error) = autostart::set(APP_ID, on) {
@@ -616,11 +698,18 @@ impl App {
                 }
             }
             // With the strip hidden, asking for the menu brings both.
-            Message::Command(Command::Menu) if !self.controller.visible => {
-                let shown = self.act(Message::Command(Command::Show));
-                return shown.chain(self.open_panel());
+            Message::Command(command @ (Command::Menu | Command::Page(_))) => {
+                let shown = if self.controller.visible {
+                    Task::none()
+                } else {
+                    self.act(Message::Command(Command::Show))
+                };
+                let menu = match command {
+                    Command::Page(page) => self.show_page(page),
+                    _ => self.toggle_menu(),
+                };
+                return shown.chain(menu);
             }
-            Message::Command(Command::Menu) => return self.toggle_panel(),
             Message::Command(Command::Dial(card)) => {
                 strip::step_dial(&mut self.controller, card, &self.reading);
             }
@@ -659,7 +748,7 @@ impl App {
                         task
                     }
                     Effect::Hide => {
-                        let panel = self.close_panel();
+                        let panel = self.close_menu();
                         Task::batch([panel, self.leave()])
                     }
                     Effect::Pick(second) => self.pick(second),
@@ -697,7 +786,7 @@ impl App {
             Message::Closed(id) if self.window == Some(id) => {
                 self.window = None;
                 self.controller.visible = false;
-                return self.close_panel();
+                return self.close_menu();
             }
             Message::Closed(id) if self.panel == Some(id) => self.panel = None,
             _ => {}
@@ -724,6 +813,11 @@ impl App {
                 _ => None,
             }),
         ];
+        // Frames for the menu only while something in it is still arriving.
+        let page_moving = self.panel.is_some() && panel::moving(self.page_opened);
+        if self.window.is_some() && (strip::menu_moving(&self.scene()) || page_moving) {
+            all.push(iced::time::every(Duration::from_millis(16)).map(|_| Message::Fly));
+        }
         // Only while the strip is on the move.
         if self.slide.is_some() {
             all.push(iced::time::every(Duration::from_millis(8)).map(|_| Message::Slide));
@@ -761,7 +855,10 @@ impl App {
             history: &self.history,
             playing: self.playing.as_ref(),
             art: self.art.as_ref().map(|(_, handle)| handle),
-            menu_open: self.panel.is_some(),
+            menu: self.menu.map(|opened| Open {
+                opened,
+                page: self.panel.map(|_| self.page),
+            }),
             fans: self.fan_state.ready.then(|| self.boost_label()),
             offered: &Card::ALL,
         }
@@ -775,6 +872,7 @@ impl App {
             themes: &self.styles,
             reading: &self.reading,
             page: self.page,
+            opened: self.page_opened,
             offered: &Card::ALL,
             screens: &self.screens,
             can_reserve: true,

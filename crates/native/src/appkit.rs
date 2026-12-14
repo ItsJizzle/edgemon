@@ -130,9 +130,16 @@ const BESIDE: f64 = 8.0;
 const DRIFT: f64 = 14.0;
 const ARRIVE: f64 = 0.18;
 
-/// Where the menu goes: on the inner side of the strip, level with the end that
-/// has the menu button, and inside the usable part of the screen.
-fn beside(strip: NSRect, area: NSRect, edge: Edge, (width, height): (f64, f64)) -> NSRect {
+/// Where a menu page goes: on the inner side of the strip, level with its
+/// button, and inside the usable part of the screen. `end` is how far that
+/// button is from the end of the strip: the bottom, or the right.
+fn beside(
+    strip: NSRect,
+    area: NSRect,
+    edge: Edge,
+    (width, height): (f64, f64),
+    end: f64,
+) -> NSRect {
     let (left, bottom) = (area.origin.x, area.origin.y);
     let (right, top) = (left + area.size.width, bottom + area.size.height);
     let (x, y, height) = if edge.is_vertical() {
@@ -144,7 +151,7 @@ fn beside(strip: NSRect, area: NSRect, edge: Edge, (width, height): (f64, f64)) 
             _ if before >= left => before,
             _ => after,
         };
-        (x, strip.origin.y, height.min(area.size.height))
+        (x, strip.origin.y + end, height.min(area.size.height))
     } else {
         let under = strip.origin.y - BESIDE - bottom;
         let over = top - (strip.origin.y + strip.size.height) - BESIDE;
@@ -157,21 +164,33 @@ fn beside(strip: NSRect, area: NSRect, edge: Edge, (width, height): (f64, f64)) 
         } else {
             strip.origin.y + strip.size.height + BESIDE
         };
-        (strip.origin.x + strip.size.width - width, y, height)
+        (strip.origin.x + strip.size.width - end - width, y, height)
     };
     let x = x.min(right - width).max(left);
     let y = y.min(top - height).max(bottom);
     NSRect::new(NSPoint::new(x, y), NSSize::new(width, height))
 }
 
-/// Show the menu's window beside the strip. A docked strip's place is worked
+/// How a page's window is put in place.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Show {
+    /// There but see-through, while it works out how tall it is.
+    Hidden,
+    /// Fading in, a little out from the strip.
+    Arriving,
+    /// Simply moved or resized.
+    Staying,
+}
+
+/// Show a menu page's window beside the strip. A docked strip's place is worked
 /// out, as it may still be sliding; a floating one is where `strip` says.
 pub fn place_panel(
     window: &dyn iced::window::Window,
     place: &Place,
     strip: Option<[f64; 4]>,
     size: (f64, f64),
-    arriving: bool,
+    end: f64,
+    show: Show,
 ) {
     let found = MainThreadMarker::new()
         .and_then(|mtm| Some((ns_window(window)?, chosen(mtm, place)?.visibleFrame())));
@@ -180,7 +199,7 @@ pub fn place_panel(
         Some([x, y, w, h]) => NSRect::new(NSPoint::new(x, y), NSSize::new(w, h)),
         None => frame(area, place),
     };
-    let home = beside(strip, area, place.edge, size);
+    let home = beside(strip, area, place.edge, size, end);
 
     ns_window.setCollectionBehavior(
         NSWindowCollectionBehavior::CanJoinAllSpaces
@@ -191,8 +210,9 @@ pub fn place_panel(
     ns_window.setColorSpace(Some(&NSColorSpace::deviceRGBColorSpace()));
     round(&ns_window);
     ns_window.setHasShadow(true);
-    if !arriving {
+    if show != Show::Arriving {
         ns_window.setFrame_display(home, true);
+        ns_window.setAlphaValue(if show == Show::Hidden { 0.0 } else { 1.0 });
         ns_window.orderFrontRegardless();
         return;
     }
@@ -407,16 +427,19 @@ mod tests {
     #[test]
     fn the_menu_opens_beside_the_strip_and_on_screen() {
         let area = NSRect::new(NSPoint::new(0.0, 60.0), NSSize::new(1470.0, 864.0));
-        let menu = |edge, docked| {
+        let menu = |edge, docked, height, end| {
             let place = Place { edge, thickness: 96, docked, screen: None, floating: (96, 400) };
-            let r = beside(frame(area, &place), area, edge, (320.0, 600.0));
+            let r = beside(frame(area, &place), area, edge, (320.0, height), end);
             (r.origin.x, r.origin.y, r.size.width, r.size.height)
         };
-        assert_eq!(menu(Edge::Right, true), (1046.0, 60.0, 320.0, 600.0));
-        assert_eq!(menu(Edge::Left, true), (104.0, 60.0, 320.0, 600.0));
-        // Under a top strip and over a bottom one, at the menu button's end.
-        assert_eq!(menu(Edge::Top, true), (1150.0, 220.0, 320.0, 600.0));
-        assert_eq!(menu(Edge::Bottom, true), (1150.0, 164.0, 320.0, 600.0));
-        assert_eq!(menu(Edge::Right, false), (359.0, 292.0, 320.0, 600.0));
+        // Level with its button, a short page sits where the button is.
+        assert_eq!(menu(Edge::Right, true, 300.0, 34.0), (1046.0, 94.0, 320.0, 300.0));
+        assert_eq!(menu(Edge::Left, true, 300.0, 124.0), (104.0, 184.0, 320.0, 300.0));
+        // A tall one stays on the screen.
+        assert_eq!(menu(Edge::Right, true, 850.0, 124.0), (1046.0, 74.0, 320.0, 850.0));
+        // Under a top strip and over a bottom one, ending at the button.
+        assert_eq!(menu(Edge::Top, true, 600.0, 42.0), (1108.0, 220.0, 320.0, 600.0));
+        assert_eq!(menu(Edge::Bottom, true, 600.0, 246.0), (904.0, 164.0, 320.0, 600.0));
+        assert_eq!(menu(Edge::Right, false, 600.0, 34.0), (359.0, 324.0, 320.0, 600.0));
     }
 }

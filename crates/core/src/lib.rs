@@ -28,7 +28,7 @@ pub mod mac_media;
 pub mod sensors;
 pub mod theme;
 
-pub use command::Command;
+pub use command::{Command, Page};
 pub use config::{Config, Edge};
 pub use controller::{Controller, Effect};
 
@@ -41,7 +41,8 @@ pub struct Launch {
 const HELP: &str = "\
 Options (with EdgeMon already running, these control it):
   --toggle        hide or show the strip
-  --menu          open or close the menu panel
+  --menu          open or close the menu
+  --page NAME     open a menu page: cards, themes, position or settings
   --show, --hide
   --dock SIDE     left, right, top or bottom
   --edge          move to the next side
@@ -95,7 +96,7 @@ pub fn start(variant: &str) -> Option<Launch> {
                 let name = other.trim_start_matches("--");
                 let value = match name {
                     "dock" | "dial" | "graph" | "card" | "card-up" | "pick" | "thickness"
-                    | "screen-number" => args.next(),
+                    | "screen-number" | "page" => args.next(),
                     _ => None,
                 };
                 command = Command::parse(name, value.as_deref());

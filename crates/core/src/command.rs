@@ -1,5 +1,33 @@
 use crate::config::{Card, Edge};
 
+/// A page of the menu.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Page {
+    #[default]
+    Cards,
+    Themes,
+    Position,
+    Settings,
+}
+
+impl Page {
+    /// In the order their buttons are stacked.
+    pub const ALL: [Self; 4] = [Self::Cards, Self::Themes, Self::Position, Self::Settings];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Cards => "Cards",
+            Self::Themes => "Themes",
+            Self::Position => "Position",
+            Self::Settings => "Settings",
+        }
+    }
+
+    fn parse(word: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|page| page.name().eq_ignore_ascii_case(word))
+    }
+}
+
 /// Everything that can change the strip, whether it comes from a button, the
 /// command line or the hotkey.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -17,8 +45,10 @@ pub enum Command {
     Thickness(u32),
     /// A monitor picked directly, by its place in the desktop's list.
     Screen(usize),
-    /// Open or close the menu panel.
+    /// Open or close the menu.
     Menu,
+    /// Open the menu at a page; the same page again closes it.
+    Page(Page),
     /// Step what a card's dial shows: the next reading this computer has.
     Dial(Card),
     /// Show the lines under the dials, or the dials alone.
@@ -59,6 +89,7 @@ impl Command {
             "thickness" => Self::Thickness(value?.parse().ok()?),
             "screen-number" => Self::Screen(value?.parse().ok()?),
             "menu" => Self::Menu,
+            "page" => Self::Page(Page::parse(value?)?),
             "dial" => Self::Dial(Card::parse(value?)?),
             "cpu-dial" => Self::Dial(Card::Cpu),
             "gpu-dial" => Self::Dial(Card::Gpu),
@@ -96,6 +127,7 @@ impl Command {
             Self::Thickness(width) => format!("thickness {width}"),
             Self::Screen(number) => format!("screen-number {number}"),
             Self::Menu => "menu".into(),
+            Self::Page(page) => format!("page {}", page.name().to_lowercase()),
             Self::Dial(card) => format!("dial {}", card.name()),
             Self::Details => "details".into(),
             Self::ClockFormat => "clock".into(),
@@ -136,6 +168,7 @@ mod tests {
             Command::Thickness(140),
             Command::Screen(1),
             Command::Menu,
+            Command::Page(Page::Position),
             Command::Dial(Card::Ram),
             Command::Details,
             Command::ClockFormat,
