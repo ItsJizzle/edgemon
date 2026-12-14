@@ -16,6 +16,8 @@ pub mod media;
 #[cfg(target_os = "linux")]
 pub mod mpris;
 #[cfg(target_os = "linux")]
+pub mod picker;
+#[cfg(target_os = "linux")]
 mod linux;
 #[cfg(target_os = "macos")]
 mod mac;
@@ -50,6 +52,7 @@ Options (with EdgeMon already running, these control it):
   --graph NAME    a card as a line graph, or back: cpu, gpu, ram, vram, disk,
                   network or fans
   --theme         next theme
+  --pick WHICH    wallpaper theme: pick its main or second colour
   --details       extra readings under the dials, on/off
   --boost         fan boost on/off (needs CoolerControl set up)
   --fan-auto      boost by itself when hot, on/off
@@ -87,7 +90,7 @@ pub fn start(variant: &str) -> Option<Launch> {
             other => {
                 let name = other.trim_start_matches("--");
                 let value = match name {
-                    "dock" | "dial" | "graph" | "card" | "card-up" => args.next(),
+                    "dock" | "dial" | "graph" | "card" | "card-up" | "pick" => args.next(),
                     _ => None,
                 };
                 command = Command::parse(name, value.as_deref());

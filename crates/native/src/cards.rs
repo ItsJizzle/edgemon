@@ -1127,6 +1127,65 @@ impl Drawn<'_> {
     }
 }
 
+/// A small picture of a theme, for choosing one: a card with a dial on it,
+/// drawn the way that theme draws.
+pub struct Swatch<'a> {
+    pub style: &'a Style,
+    pub name: String,
+    /// The wallpaper theme before a colour is picked: nothing to preview yet.
+    pub unset: bool,
+}
+
+impl<Message> canvas::Program<Message> for Swatch<'_> {
+    type State = ();
+
+    fn draw(
+        &self,
+        _state: &(),
+        renderer: &Renderer,
+        _theme: &Theme,
+        bounds: Rectangle,
+        _cursor: mouse::Cursor,
+    ) -> Vec<canvas::Geometry> {
+        let mut frame = canvas::Frame::new(renderer, bounds.size());
+        let (style, width, height) = (self.style, bounds.width, bounds.height);
+        if style.cyber && !self.unset {
+            cyber_panel(&mut frame, style, width, height, 1.0);
+        } else {
+            let shape = canvas::Path::rounded_rectangle(
+                Point::ORIGIN,
+                bounds.size(),
+                style.corner.min(8.0).into(),
+            );
+            frame.fill(&shape, style.panel);
+        }
+        let mut pen = Pen { frame: &mut frame, style, origin: Point::ORIGIN };
+        let middle = width / 2.0;
+        if self.unset {
+            pen.centred(&self.name, middle, height / 2.0 - 6.0, width - 6.0, style.text, 10.0);
+            pen.centred("pick colour", middle, height / 2.0 + 7.0, width - 6.0, style.dim, 9.0);
+            return vec![frame.into_geometry()];
+        }
+        let side = (height - 14.0).min(width - 6.0);
+        if side >= 26.0 {
+            pen.gauge(middle - side / 2.0, side, 70.0, (side / 64.0).clamp(0.5, 1.2));
+            pen.centred("70", middle, side / 2.0, side * 0.6, style.text, side * 0.26);
+            pen.centred(&self.name, middle, height - 8.0, width - 4.0, style.text, 10.0);
+        } else {
+            // No room for a dial: the name over a strip of the gradient.
+            pen.centred(&self.name, middle, height / 2.0 - 3.0, width - 4.0, style.text, 10.0);
+            let blocks = 16;
+            let each = (width - 12.0).max(1.0) / blocks as f32;
+            for n in 0..blocks {
+                let at = Point::new(6.0 + each * n as f32, height - 6.0);
+                let colour = style.blend(n as f32 / (blocks - 1) as f32);
+                pen.frame.fill_rectangle(at, Size::new(each + 0.5, 3.0), colour);
+            }
+        }
+        vec![frame.into_geometry()]
+    }
+}
+
 fn dial_width(side: f32, k: f32) -> f32 {
     (side / 14.0).clamp(3.0 * k, 7.0 * k)
 }

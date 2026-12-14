@@ -13,7 +13,7 @@ image = { version = "0.25", default-features = false, features = ["png", "jpeg",
 [target.'cfg(target_os = "linux")'.dependencies]
 # Only for fetching Spotify's cover art.
 ureq = { version = "3", default-features = false, features = ["rustls"] }
-ashpd = { version = "0.14", default-features = false, features = ["tokio", "global_shortcuts"] }
+ashpd = { version = "0.14", default-features = false, features = ["tokio", "global_shortcuts", "screenshot"] }
 futures-util = "0.3"
 libc = "0.2"
 tokio = { version = "1", features = ["rt", "time"] }

@@ -4,6 +4,7 @@ use std::path::PathBuf;
 
 use crate::command::Command;
 use crate::config::{Card, Config, Dial, THICKNESS};
+use crate::theme::Rgb;
 
 /// What the build has to do with its window after a command.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -13,6 +14,9 @@ pub enum Effect {
     Hide,
     /// Close the window and open it again with the new settings.
     Rebuild,
+    /// Open the colour picker; `true` is for the second colour. The answer
+    /// comes back through `set_picked`.
+    Pick(bool),
     Quit,
 }
 
@@ -27,7 +31,11 @@ pub struct Controller {
 
 impl Controller {
     pub fn new(config: Config, path: Option<PathBuf>) -> Self {
-        let themes = crate::theme::all().into_iter().map(|theme| theme.id).collect();
+        let mut themes: Vec<String> =
+            crate::theme::all().into_iter().map(|theme| theme.id).collect();
+        if config.wallpaper_theme().is_some() {
+            themes.push(crate::theme::WALLPAPER.into());
+        }
         Self { config, visible: true, path, themes }
     }
 
@@ -47,6 +55,30 @@ impl Controller {
         }
     }
 
+    /// Choose a theme by its id. One that is not there changes nothing.
+    pub fn set_theme(&mut self, id: &str) {
+        if self.themes.iter().any(|theme| theme == id) && self.config.theme != id {
+            self.config.theme = id.into();
+            self.save();
+        }
+    }
+
+    /// A colour came back from the picker: remember it and show the result.
+    pub fn set_picked(&mut self, second: bool, colour: Rgb) {
+        // Without a main colour there is no theme, so the first pick is that.
+        if second && self.config.wallpaper_main.is_some() {
+            self.config.wallpaper_second = Some(colour.hex());
+        } else {
+            self.config.wallpaper_main = Some(colour.hex());
+        }
+        let id = crate::theme::WALLPAPER;
+        if !self.themes.iter().any(|theme| theme == id) {
+            self.themes.push(id.into());
+        }
+        self.config.theme = id.into();
+        self.save();
+    }
+
     /// `screens` lists the monitor names the desktop reports.
     pub fn apply(&mut self, command: Command, screens: &[String]) -> Effect {
         match command {
@@ -54,6 +86,7 @@ impl Controller {
             Command::Show => return self.set_visible(true),
             Command::Hide => return self.set_visible(false),
             Command::Quit => return Effect::Quit,
+            Command::Pick(second) if self.visible => return Effect::Pick(second),
             _ => {}
         }
 
@@ -164,6 +197,22 @@ impl Controller {
 mod tests {
     use super::*;
     use crate::config::{Card, Dial, Edge};
+
+    #[test]
+    fn a_picked_colour_selects_the_wallpaper_theme() {
+        let mut c = controller();
+        c.set_theme("wallpaper");
+        assert_eq!(c.config.theme, "neon", "not there before a colour is picked");
+        assert_eq!(c.apply(Command::Pick(false), &[]), Effect::Pick(false));
+        c.set_picked(true, Rgb(10, 200, 30));
+        assert_eq!(c.config.wallpaper_main.as_deref(), Some("#0ac81e"));
+        assert_eq!(c.config.theme, "wallpaper");
+        c.set_picked(true, Rgb(1, 2, 3));
+        assert_eq!(c.config.wallpaper_second.as_deref(), Some("#010203"));
+        c.set_theme("mono");
+        c.set_theme("wallpaper");
+        assert_eq!(c.config.theme, "wallpaper");
+    }
 
     fn controller() -> Controller {
         Controller::new(Config::default(), None)

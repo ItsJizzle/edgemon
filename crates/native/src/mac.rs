@@ -8,8 +8,10 @@ use edgemon_core::config::Card;
 use edgemon_core::mac_media;
 use edgemon_core::media::{self, Control, Playing};
 use edgemon_core::sensors::{self, Reading, Sensors};
+use edgemon_core::theme::Rgb;
 use edgemon_core::{Command, Controller, Effect};
 use futures::channel::mpsc::{unbounded, UnboundedReceiver};
+use futures::channel::oneshot;
 use futures::{Stream, StreamExt};
 use global_hotkey::hotkey::{Code, HotKey, Modifiers};
 use global_hotkey::{GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState};
@@ -47,6 +49,9 @@ enum Message {
     Command(Command),
     Playing(Option<Playing>),
     Media(Control),
+    Theme(String),
+    /// The colour picker answered; `true` is the second colour.
+    Picked(bool, Option<Rgb>),
     /// The window is in place; these are the screens there are.
     Placed(Vec<String>),
     Closed(window::Id),
@@ -58,6 +63,7 @@ impl From<Action> for Message {
             Action::Menu(page) => Self::Menu(page),
             Action::Command(command) => Self::Command(command),
             Action::Media(control) => Self::Media(control),
+            Action::Theme(id) => Self::Theme(id),
         }
     }
 }
@@ -163,11 +169,12 @@ impl App {
             menu_opened: Instant::now(),
             window: None,
             screens: Vec::new(),
-            styles: edgemon_core::theme::all().iter().map(Style::new).collect(),
+            styles: Vec::new(),
             player,
             playing: None,
             art: None,
         };
+        app.styles = strip::styles(&app.controller.config);
         if mock {
             app.show_playing(Some(media::mock()));
         }
@@ -241,6 +248,26 @@ impl App {
         })
     }
 
+    /// Show the colour loupe; the answer comes back as `Message::Picked`.
+    fn pick(&self, second: bool) -> Task<Message> {
+        let Some(id) = self.window else {
+            return Task::none();
+        };
+        // `window::run` puts us on the main thread, where AppKit has to be.
+        window::run(id, |_| {
+            let (sender, receiver) = oneshot::channel();
+            appkit::pick_colour(move |colour| {
+                let _ = sender.send(colour);
+            });
+            receiver
+        })
+        .then(move |receiver| {
+            Task::perform(receiver, move |colour| {
+                Message::Picked(second, colour.ok().flatten())
+            })
+        })
+    }
+
     fn close(&mut self) -> Task<Message> {
         match self.window.take() {
             Some(id) => window::close(id),
@@ -267,6 +294,13 @@ impl App {
                 }
                 None => {}
             },
+            Message::Theme(id) => self.controller.set_theme(&id),
+            Message::Picked(second, colour) => {
+                if let Some(colour) = colour {
+                    self.controller.set_picked(second, colour);
+                    strip::set_wallpaper(&mut self.styles, &self.controller.config);
+                }
+            }
             Message::Command(Command::Dial(card)) => {
                 strip::step_dial(&mut self.controller, card, &self.reading);
             }
@@ -282,6 +316,7 @@ impl App {
                         task
                     }
                     Effect::Hide => self.close(),
+                    Effect::Pick(second) => self.pick(second),
                     Effect::Rebuild => {
                         let close = self.close();
                         Task::batch([close, self.open()])
@@ -331,6 +366,7 @@ impl App {
         Scene {
             config: &self.controller.config,
             look: self.look(),
+            themes: &self.styles,
             reading: &self.reading,
             history: &self.history,
             playing: self.playing.as_ref(),

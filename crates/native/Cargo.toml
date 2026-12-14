@@ -24,7 +24,9 @@ iced = { version = "0.14", default-features = false, features = ["tiny-skia", "c
 global-hotkey = "0.11"
 # The few things winit does not do: place the window and hide the Dock icon.
 objc2 = "0.6"
-objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSApplication", "NSColorSpace", "NSResponder", "NSRunningApplication", "NSScreen", "NSView", "NSWindow"] }
+# The colour picker hands its answer to a block.
+block2 = "0.6"
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "block2", "NSApplication", "NSColor", "NSColorSampler", "NSColorSpace", "NSResponder", "NSRunningApplication", "NSScreen", "NSView", "NSWindow", "objc2-core-foundation"] }
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSArray", "NSGeometry", "NSString"] }
 raw-window-handle = "0.6"
 

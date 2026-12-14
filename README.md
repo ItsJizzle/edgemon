@@ -2,7 +2,7 @@
 
 <img src="assets/icon.png" width="96" alt="EdgeMon icon">
 
-A slim, edge-docked system monitor. So far: live sensor cards you can choose and reorder, a clock, a music card and six themes, for Linux (KDE) and, newer, the Mac.
+A slim, edge-docked system monitor. So far: live sensor cards you can choose and reorder, a clock, a music card and a choice of themes, for Linux (KDE) and, newer, the Mac.
 
 ## Download
 
@@ -89,7 +89,8 @@ cd ~/projects/edgemon && ./scripts/run.sh native
 | Menu > **Cards**, click an arrow | That card moves one place earlier |
 | Every card on, largest **Size** | Cards shrink if needed; none is cut off |
 | Start | A clock card with the time and date |
-| Menu > **Look** > the theme's name (starts as **Neon**) | Next theme: Neon, Cyberpunk, Phosphor, Dracula, Amber VFD, Mono |
+| Menu > **Look** | A tile for each theme: Neon, Cyberpunk, Phosphor, Dracula, Amber VFD, Mono and Wallpaper. Click one to use it |
+| The **Wallpaper** tile | The desktop's colour picker. Click a colour on your wallpaper and the strip takes it. **Main colour** and **End colour** change it later |
 | Menu > **Cards** > **Music** (only if it is greyed out), then **Back** | A music card under the clock, or at the end if you have saved settings. With no player open it says "Nothing playing" |
 | Play something in a browser, then in a music app | Title, artist and a picture where the player provides one. Spotify's cover art is downloaded from its picture server (`i.scdn.co`), the only place on the internet EdgeMon connects to |
 | The three buttons on the music card | Previous, play or pause, next. A faded button is one the player does not offer |
@@ -125,7 +126,7 @@ cd ~/projects/edgemon && ./scripts/run.sh native --sensors
 | Menu > **Look** > **Next size**, five times | Five widths. The wider two put the dials in two columns |
 | Menu > **Dials** > **Details: on** | Reads **Details: off**: just the dials, drawn larger. Press again for the extra readings |
 | Show only a few cards on a wide strip | They grow to use the space |
-| **Look** > theme button until **Cyberpunk** | Cut corners, yellow tags and buttons, split-colour numbers |
+| **Look** > the **Cyberpunk** tile | Cut corners, yellow tags and buttons, split-colour numbers |
 | Watch it for a minute on the scaled screen | No flashing or black lines at the edges |
 
 ## Fan boost
@@ -150,7 +151,7 @@ To change the times and temperatures, edit `boost_minutes`, `fan_on` and `fan_of
 
 ## Your own themes
 
-Copy a file from the `themes` folder into `~/.config/edgemon/themes/`, rename it, change its colours and restart EdgeMon. It joins the theme button's list.
+Copy a file from the `themes` folder into `~/.config/edgemon/themes/`, rename it, change its colours and restart EdgeMon. It joins the tiles under **Look**.
 
 ## Measure
 
@@ -164,7 +165,7 @@ Then hide the strip and measure again.
 
 ## On the Mac (early, on the `macos` branch)
 
-So far: a docked strip with all the cards, the music card included, and all six themes. Needs Rust, installed with rustup.
+So far: a docked strip with all the cards, the music card included, and all the themes. Needs Rust, installed with rustup.
 
 ```bash
 cd ~/projects/edgemon && ./scripts/build.sh
@@ -179,7 +180,8 @@ cd ~/projects/edgemon && ./scripts/run.sh native
 | Start | A strip on the right edge, between the menu bar and the Dock: clock, CPU, GPU, RAM, disk, network, uptime and top processes. No Dock icon |
 | Compare with Activity Monitor | Memory Used and the busiest programs close to each other |
 | Three-bar button > **Cards**, click a name or an arrow | The card hides or shows, or moves one place earlier |
-| **Look** > the theme's name | Next theme of six |
+| Three-bar button > **Look** | A tile for each theme; click one to use it |
+| Click the **Wallpaper** tile, then a colour on your wallpaper | A colour loupe; after the click the strip takes that colour. **Main colour** picks again, **End colour** sets where the dials' gradient ends |
 | Click a dial | It steps to the next reading |
 | Three-bar button > **Graphs** > **CPU: dial** | The CPU card becomes a line graph of the last minute, sliding left. It takes a few seconds to draw the first line |
 | Play something in Spotify or a browser | Title, artist and a picture on the music card |

@@ -24,6 +24,9 @@ pub enum Command {
     /// Move a card one place earlier.
     CardUp(Card),
     NextTheme,
+    /// Open the colour picker for the wallpaper theme: its main colour, or
+    /// with `true` its second.
+    Pick(bool),
     /// Start a fan boost, or end it.
     Boost,
     /// Boost by itself when hot, on or off.
@@ -33,7 +36,7 @@ pub enum Command {
 
 impl Command {
     /// `name` is the word without dashes; `value` is used by `dock`, `dial`, `graph`,
-    /// `card` and `card-up`.
+    /// `card`, `card-up` and `pick`.
     pub fn parse(name: &str, value: Option<&str>) -> Option<Self> {
         Some(match name {
             "toggle" => Self::Toggle,
@@ -55,6 +58,11 @@ impl Command {
             ),
             "card-up" => Self::CardUp(Card::parse(value?)?),
             "theme" => Self::NextTheme,
+            "pick" => match value? {
+                "main" => Self::Pick(false),
+                "second" => Self::Pick(true),
+                _ => return None,
+            },
             "boost" => Self::Boost,
             "fan-auto" => Self::FanAuto,
             "quit" => Self::Quit,
@@ -79,6 +87,8 @@ impl Command {
             Self::Graph(card) => format!("graph {}", card.name()),
             Self::CardUp(card) => format!("card-up {}", card.name()),
             Self::NextTheme => "theme".into(),
+            Self::Pick(false) => "pick main".into(),
+            Self::Pick(true) => "pick second".into(),
             Self::Boost => "boost".into(),
             Self::FanAuto => "fan-auto".into(),
             Self::Quit => "quit".into(),
@@ -113,6 +123,8 @@ mod tests {
             Command::CardUp(Card::Processes),
             Command::Graph(Card::Network),
             Command::NextTheme,
+            Command::Pick(false),
+            Command::Pick(true),
             Command::Boost,
             Command::FanAuto,
             Command::Quit,

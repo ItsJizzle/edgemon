@@ -18,6 +18,58 @@ impl Rgb {
         let byte = |at: usize| u8::from_str_radix(&hex[at..at + 2], 16).ok();
         Some(Self(byte(0)?, byte(2)?, byte(4)?))
     }
+
+    pub fn hex(self) -> String {
+        format!("#{:02x}{:02x}{:02x}", self.0, self.1, self.2)
+    }
+
+    /// From red, green and blue between 0 and 1.
+    pub fn from_shares(red: f64, green: f64, blue: f64) -> Self {
+        let byte = |share: f64| (share.clamp(0.0, 1.0) * 255.0).round() as u8;
+        Self(byte(red), byte(green), byte(blue))
+    }
+
+    /// How bright the colour looks, 0 to 1 (the WCAG formula).
+    pub fn luminance(self) -> f32 {
+        let linear = |byte: u8| {
+            let share = f32::from(byte) / 255.0;
+            if share <= 0.04045 {
+                share / 12.92
+            } else {
+                ((share + 0.055) / 1.055).powf(2.4)
+            }
+        };
+        0.2126 * linear(self.0) + 0.7152 * linear(self.1) + 0.0722 * linear(self.2)
+    }
+
+    /// Hue in degrees, saturation and lightness.
+    fn hsl(self) -> (f32, f32, f32) {
+        let [r, g, b] = [self.0, self.1, self.2].map(|byte| f32::from(byte) / 255.0);
+        let (most, least) = (r.max(g).max(b), r.min(g).min(b));
+        let (spread, light) = (most - least, (most + least) / 2.0);
+        if spread == 0.0 {
+            return (0.0, 0.0, light);
+        }
+        let hue = if most == r {
+            (g - b) / spread
+        } else if most == g {
+            (b - r) / spread + 2.0
+        } else {
+            (r - g) / spread + 4.0
+        };
+        let saturation = spread / (1.0 - (2.0 * light - 1.0).abs());
+        ((hue * 60.0).rem_euclid(360.0), saturation.min(1.0), light)
+    }
+
+    fn from_hsl(hue: f32, saturation: f32, light: f32) -> Self {
+        let chroma = (1.0 - (2.0 * light - 1.0).abs()) * saturation;
+        let part = |offset: f32| {
+            let k = (offset + hue / 30.0).rem_euclid(12.0);
+            let share = light - chroma / 2.0 * (k - 3.0).min(9.0 - k).clamp(-1.0, 1.0);
+            f64::from(share)
+        };
+        Self::from_shares(part(0.0), part(8.0), part(4.0))
+    }
 }
 
 impl<'de> Deserialize<'de> for Rgb {
@@ -104,6 +156,52 @@ impl Theme {
     }
 }
 
+/// The id of the theme made from colours picked off the wallpaper.
+pub const WALLPAPER: &str = "wallpaper";
+
+/// A picked colour, made bright enough to read on a dark card.
+fn accent(picked: Rgb) -> Rgb {
+    let (hue, saturation, light) = picked.hsl();
+    // A grey stays grey; anything with a colour keeps at least some of it.
+    let saturation = if saturation < 0.12 { saturation } else { saturation.max(0.35) };
+    let mut light = light.clamp(0.45, 0.78);
+    let mut colour = Rgb::from_hsl(hue, saturation, light);
+    // Pure blue and the like look dark at any given lightness.
+    while colour.luminance() < 0.2 && light < 0.9 {
+        light += 0.02;
+        colour = Rgb::from_hsl(hue, saturation, light);
+    }
+    colour
+}
+
+/// A dark theme in the wallpaper's colours. The first colour tints everything
+/// and starts the dials; they end in the second, or in a neighbouring hue.
+pub fn wallpaper(main: Rgb, second: Option<Rgb>) -> Theme {
+    let (hue, saturation, _) = main.hsl();
+    let tint = |share: f32, light: f32| Rgb::from_hsl(hue, saturation.min(0.7) * share, light);
+    let arc_from = accent(main);
+    let arc_to = accent(second.unwrap_or_else(|| {
+        let (hue, saturation, light) = arc_from.hsl();
+        Rgb::from_hsl((hue + 40.0) % 360.0, saturation, light)
+    }));
+    Theme {
+        id: WALLPAPER.into(),
+        name: "Wallpaper".into(),
+        background: tint(0.7, 0.022),
+        panel: tint(0.7, 0.065),
+        border: tint(0.7, 0.23),
+        text: tint(1.0, 0.95),
+        dim: tint(0.55, 0.71),
+        track: tint(0.7, 0.17),
+        arc_from,
+        arc_to,
+        button: tint(0.7, 0.11),
+        button_hover: tint(0.75, 0.24),
+        glow: 0.22,
+        ..Theme::default()
+    }
+}
+
 fn user_folder() -> Option<PathBuf> {
     crate::config::Config::path("x")?.parent().map(|dir| dir.join("themes"))
 }
@@ -154,6 +252,45 @@ mod tests {
         let themes = with_folder(None);
         let names: Vec<&str> = themes.iter().map(|t| t.name.as_str()).collect();
         assert_eq!(names, ["Neon", "Cyberpunk", "Phosphor", "Dracula", "Amber VFD", "Mono"]);
+    }
+
+    #[test]
+    fn any_picked_colour_makes_a_readable_theme() {
+        let contrast = |a: Rgb, b: Rgb| (a.luminance() + 0.05) / (b.luminance() + 0.05);
+        let picks = [
+            Rgb(0, 0, 0),
+            Rgb(255, 255, 255),
+            Rgb(0, 0, 255),
+            Rgb(128, 128, 128),
+            Rgb(255, 230, 0),
+            Rgb(20, 40, 25),
+            Rgb(200, 30, 30),
+        ];
+        for main in picks {
+            for second in picks.map(Some).into_iter().chain([None]) {
+                let theme = wallpaper(main, second);
+                for surface in [theme.panel, theme.button] {
+                    assert!(contrast(theme.text, surface) > 10.0, "{main:?} text");
+                    assert!(contrast(theme.dim, surface) > 4.5, "{main:?} dim");
+                }
+                for arc in [theme.arc_from, theme.arc_to] {
+                    assert!(contrast(arc, theme.panel) > 3.5, "{main:?} {second:?} arc {arc:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn picked_colours_are_kept_as_they_are_when_they_can_be() {
+        let orange = Rgb(0xe8, 0x8a, 0x2c);
+        let teal = Rgb(0x2c, 0xc4, 0xb8);
+        let theme = wallpaper(orange, Some(teal));
+        let near = |a: Rgb, b: Rgb| {
+            a.0.abs_diff(b.0) <= 2 && a.1.abs_diff(b.1) <= 2 && a.2.abs_diff(b.2) <= 2
+        };
+        assert!(near(theme.arc_from, orange) && near(theme.arc_to, teal), "{theme:?}");
+        assert_eq!(Rgb::parse(&orange.hex()), Some(orange));
+        assert_eq!(wallpaper(Rgb(128, 128, 128), None).arc_from.hsl().1, 0.0);
     }
 
     #[test]

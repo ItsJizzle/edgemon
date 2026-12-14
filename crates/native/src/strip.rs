@@ -8,13 +8,14 @@ use edgemon_core::config::{Card, Config, Dial};
 use edgemon_core::history::History;
 use edgemon_core::media::{Control, Playing};
 use edgemon_core::sensors::Reading;
+use edgemon_core::theme::{self, WALLPAPER};
 use edgemon_core::{Command, Controller, Edge};
 use iced::widget::{container, image, Column, Row};
 use iced::{Alignment, Element, Length, Size};
 
 use crate::graph;
 use crate::cards::{self, Style, GAP};
-use crate::controls::{self, FanButtons, Item};
+use crate::controls::{self, FanButtons, Item, Tile};
 
 /// What the strip is showing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -39,12 +40,16 @@ pub enum Action {
     Menu(Menu),
     Command(Command),
     Media(Control),
+    /// A theme tile was pressed.
+    Theme(String),
 }
 
 /// Everything needed to draw the strip.
 pub struct Scene<'a> {
     pub config: &'a Config,
     pub look: &'a Style,
+    /// Every theme there is, for the tiles.
+    pub themes: &'a [Style],
     pub reading: &'a Reading,
     /// Earlier readings, for graphs.
     pub history: &'a History,
@@ -84,7 +89,14 @@ pub fn view<'a>(scene: Scene<'a>, size: Size) -> Element<'a, Action> {
         let elapsed = scene.menu_opened.elapsed().as_secs_f32() * 1000.0;
         // Buttons come in from the screen edge the strip is on.
         let from = if matches!(config.edge, Edge::Left | Edge::Top) { -1.0 } else { 1.0 };
-        controls::menu(look, items, elapsed, (cross, room), vertical, from)
+        if scene.menu == Menu::Look {
+            let mut items = items;
+            let back = items.remove(0);
+            let tiles = tiles(&scene);
+            controls::looks(look, back, tiles, items, elapsed, (cross, room), vertical, from)
+        } else {
+            controls::menu(look, items, elapsed, (cross, room), vertical, from)
+        }
     } else {
         let past = Some((scene.history, Instant::now()));
         let panels = panels(config, scene.offered, scene.reading, scene.playing, past);
@@ -186,11 +198,15 @@ fn menu_items(scene: &Scene, vertical: bool) -> Vec<Item<Action>> {
             }
             return items;
         }
-        Menu::Look => vec![
-            back,
-            button(&scene.look.name, Command::NextTheme),
-            button("Next size", Command::NextSize),
-        ],
+        // The theme tiles go between Back and the rest.
+        Menu::Look => {
+            let mut buttons = vec![back, button("Next size", Command::NextSize)];
+            if scene.look.id == WALLPAPER {
+                buttons.push(button("Main colour", Command::Pick(false)));
+                buttons.push(button("End colour", Command::Pick(true)));
+            }
+            buttons
+        }
         Menu::Window => {
             let mut buttons = vec![
                 back,
@@ -210,6 +226,48 @@ fn menu_items(scene: &Scene, vertical: bool) -> Vec<Item<Action>> {
         .into_iter()
         .map(|(label, message)| Item { label, on: true, message, extra: None })
         .collect()
+}
+
+/// A tile for every theme, and one to make the wallpaper theme if it is new.
+fn tiles<'a>(scene: &Scene<'a>) -> Vec<Tile<'a, Action>> {
+    let mut tiles: Vec<Tile<'a, Action>> = scene
+        .themes
+        .iter()
+        .map(|style| Tile {
+            style,
+            name: style.name.clone(),
+            chosen: style.id == scene.look.id,
+            unset: false,
+            message: Action::Theme(style.id.clone()),
+        })
+        .collect();
+    if !scene.themes.iter().any(|style| style.id == WALLPAPER) {
+        tiles.push(Tile {
+            style: scene.look,
+            name: "Wallpaper".into(),
+            chosen: false,
+            unset: true,
+            message: Action::Command(Command::Pick(false)),
+        });
+    }
+    tiles
+}
+
+/// Every theme ready to draw, the wallpaper one too if it has its colours.
+pub fn styles(config: &Config) -> Vec<Style> {
+    let mut styles: Vec<Style> = theme::all().iter().map(Style::new).collect();
+    set_wallpaper(&mut styles, config);
+    styles
+}
+
+/// Put the wallpaper theme in, or bring it up to date with new colours.
+pub fn set_wallpaper(styles: &mut Vec<Style>, config: &Config) {
+    let Some(theme) = config.wallpaper_theme() else { return };
+    let style = Style::new(&theme);
+    match styles.iter_mut().find(|old| old.id == style.id) {
+        Some(old) => *old = style,
+        None => styles.push(style),
+    }
 }
 
 /// Shown cards first, in their order, then the hidden ones. Each has a
@@ -243,7 +301,10 @@ pub fn menu_moving(scene: &Scene) -> bool {
     if scene.menu == Menu::Closed {
         return false;
     }
-    let items = menu_items(scene, scene.config.edge.is_vertical()).len();
+    let mut items = menu_items(scene, scene.config.edge.is_vertical()).len();
+    if scene.menu == Menu::Look {
+        items += tiles(scene).len();
+    }
     scene.menu_opened.elapsed().as_secs_f32() * 1000.0 < controls::arrival(items) + 50.0
 }
 
@@ -329,4 +390,83 @@ fn dial_label(card: Card, dial: Dial) -> String {
         other => other.name(),
     };
     format!("{}: {reading}", card_label(card))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use iced::widget::responsive;
+    use iced::Theme;
+
+    /// Draws the theme page, at every strip size. Run like `cards`' snapshots.
+    #[test]
+    fn theme_page_snapshots() {
+        let Some(folder) = std::env::var_os("EDGEMON_SNAPSHOTS") else {
+            return;
+        };
+        let reading = Reading::default();
+        let history = History::default();
+        let opened = Instant::now() - Duration::from_secs(5);
+        let picked = Config {
+            theme: WALLPAPER.into(),
+            wallpaper_main: Some("#2f6f8f".into()),
+            wallpaper_second: Some("#e8a23c".into()),
+            ..Config::default()
+        };
+        let shot = |name: &str, config: &Config, sizes: &[(f32, f32)]| {
+            let all = styles(config);
+            let strips = sizes.iter().map(|&(width, height)| {
+                let mut config = config.clone();
+                let vertical = height > width;
+                config.thickness = if vertical { width } else { height } as u32;
+                config.edge = if vertical { Edge::Right } else { Edge::Bottom };
+                let look = all.iter().find(|s| s.id == config.theme).unwrap_or(&all[0]);
+                (config, look, width, height)
+            });
+            let strips: Vec<_> = strips.collect();
+            let along = strips.iter().all(|(c, ..)| c.edge.is_vertical());
+            let pages = strips.iter().map(|(config, look, width, height)| {
+                let page = responsive(|size| {
+                    let scene = Scene {
+                        config,
+                        look,
+                        themes: &all,
+                        reading: &reading,
+                        history: &history,
+                        playing: None,
+                        art: None,
+                        menu: Menu::Look,
+                        menu_opened: opened,
+                        fans: None,
+                        offered: &Card::ALL,
+                        can_reserve: false,
+                    };
+                    view(scene, size)
+                });
+                let background = look.background;
+                container(page)
+                    .padding(4)
+                    .width(*width)
+                    .height(*height)
+                    .style(move |_| background.into())
+                    .into()
+            });
+            let pages: Vec<Element<'_, Action>> = pages.collect();
+            let (whole, both): (Element<'_, Action>, Size) = if along {
+                let wide = sizes.iter().map(|s| s.0 + 10.0).sum();
+                (Row::with_children(pages).spacing(10).into(), Size::new(wide, sizes[0].1))
+            } else {
+                let tall = sizes.iter().map(|s| s.1 + 10.0).sum();
+                (Column::with_children(pages).spacing(10).into(), Size::new(sizes[0].0, tall))
+            };
+            let file = std::path::Path::new(&folder).join(name);
+            let mut screen = iced_test::Simulator::with_size(iced::Settings::default(), both, whole);
+            let drawn = screen.snapshot(&Theme::Dark).expect("drawing");
+            assert!(drawn.matches_image(file).expect("saving"));
+        };
+        let sides = [(72.0, 800.0), (96.0, 800.0), (132.0, 800.0), (210.0, 800.0), (280.0, 800.0)];
+        shot("themes-new.png", &Config::default(), &sides);
+        shot("themes-picked.png", &picked, &sides);
+        shot("themes-across.png", &picked, &[(1470.0, 72.0), (1470.0, 96.0), (1470.0, 132.0)]);
+    }
 }

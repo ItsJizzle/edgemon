@@ -164,9 +164,20 @@ pub struct Config {
     pub graphs: Vec<Card>,
     /// Theme file name, without `.json`.
     pub theme: String,
+    /// Colours picked off the wallpaper, `#rrggbb`: the main one, and where the
+    /// dials' gradient ends.
+    pub wallpaper_main: Option<String>,
+    pub wallpaper_second: Option<String>,
 }
 
 impl Config {
+    /// The wallpaper theme, once a colour has been picked.
+    pub fn wallpaper_theme(&self) -> Option<crate::theme::Theme> {
+        let parse = |text: &Option<String>| text.as_deref().and_then(crate::theme::Rgb::parse);
+        let main = parse(&self.wallpaper_main)?;
+        Some(crate::theme::wallpaper(main, parse(&self.wallpaper_second)))
+    }
+
     /// What the dial on this card shows. `None` for cards without a dial.
     pub fn dial(&self, card: Card) -> Option<Dial> {
         Some(match card {
@@ -213,6 +224,8 @@ impl Default for Config {
             cards: Card::ALL.to_vec(),
             graphs: Vec::new(),
             theme: "neon".into(),
+            wallpaper_main: None,
+            wallpaper_second: None,
         }
     }
 }

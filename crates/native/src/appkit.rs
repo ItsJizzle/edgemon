@@ -1,10 +1,14 @@
 //! The parts of macOS that winit does not cover: putting the window on a screen
 //! edge, keeping it on every desktop, and staying out of the Dock.
 
+use std::cell::Cell;
+
+use block2::RcBlock;
+use edgemon_core::theme::Rgb;
 use edgemon_core::Edge;
 use objc2::MainThreadMarker;
 use objc2_app_kit::{
-    NSApplication, NSApplicationActivationPolicy, NSColorSpace, NSScreen, NSView, NSWindowCollectionBehavior,
+    NSApplication, NSApplicationActivationPolicy, NSColor, NSColorSampler, NSColorSpace, NSScreen, NSView, NSWindowCollectionBehavior,
 };
 use objc2_foundation::{NSPoint, NSRect, NSSize};
 use raw_window_handle::RawWindowHandle;
@@ -113,6 +117,33 @@ pub fn place(window: &dyn iced::window::Window, place: &Place) -> Vec<String> {
     ns_window.setFrame_display(rect, true);
     ns_window.orderFrontRegardless();
     names
+}
+
+/// Show the system's colour loupe. `done` gets the colour clicked, or `None`
+/// if it was dismissed. The system samples the screen itself, so EdgeMon needs
+/// no screen recording permission. Call on the main thread.
+pub fn pick_colour(done: impl FnOnce(Option<Rgb>) + 'static) {
+    let Some(mtm) = MainThreadMarker::new() else {
+        return done(None);
+    };
+    // The window draws in the screen's own colour space, so ask for the
+    // picked colour's numbers in that space: the two then match exactly.
+    let space = NSScreen::mainScreen(mtm)
+        .and_then(|screen| screen.colorSpace())
+        .unwrap_or_else(NSColorSpace::sRGBColorSpace);
+    let done = Cell::new(Some(done));
+    let handler = RcBlock::new(move |color: *mut NSColor| {
+        let Some(done) = done.take() else { return };
+        // SAFETY: AppKit passes a colour that lives for this call, or nothing.
+        let color = unsafe { color.as_ref() };
+        done(color.and_then(|c| c.colorUsingColorSpace(&space)).map(|c| {
+            Rgb::from_shares(c.redComponent(), c.greenComponent(), c.blueComponent())
+        }));
+    });
+    // The sampler keeps itself alive until it has an answer.
+    let sampler = NSColorSampler::new();
+    // SAFETY: the handler has the signature the method expects.
+    unsafe { sampler.showSamplerWithSelectionHandler(&handler) };
 }
 
 #[cfg(test)]
