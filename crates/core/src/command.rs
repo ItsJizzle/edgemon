@@ -19,6 +19,8 @@ pub enum Command {
     Details,
     /// Show or hide a card.
     ToggleCard(Card),
+    /// Draw a card as a line graph, or go back to its dial or list.
+    Graph(Card),
     /// Move a card one place earlier.
     CardUp(Card),
     NextTheme,
@@ -30,7 +32,8 @@ pub enum Command {
 }
 
 impl Command {
-    /// `name` is the word without dashes; `value` is used by `dock`, `dial`, `card` and `card-up`.
+    /// `name` is the word without dashes; `value` is used by `dock`, `dial`, `graph`,
+    /// `card` and `card-up`.
     pub fn parse(name: &str, value: Option<&str>) -> Option<Self> {
         Some(match name {
             "toggle" => Self::Toggle,
@@ -47,6 +50,9 @@ impl Command {
             "gpu-dial" => Self::Dial(Card::Gpu),
             "details" => Self::Details,
             "card" => Self::ToggleCard(Card::parse(value?)?),
+            "graph" => Self::Graph(
+                Card::parse(value?).filter(|card| Card::GRAPHABLE.contains(card))?,
+            ),
             "card-up" => Self::CardUp(Card::parse(value?)?),
             "theme" => Self::NextTheme,
             "boost" => Self::Boost,
@@ -70,6 +76,7 @@ impl Command {
             Self::Dial(card) => format!("dial {}", card.name()),
             Self::Details => "details".into(),
             Self::ToggleCard(card) => format!("card {}", card.name()),
+            Self::Graph(card) => format!("graph {}", card.name()),
             Self::CardUp(card) => format!("card-up {}", card.name()),
             Self::NextTheme => "theme".into(),
             Self::Boost => "boost".into(),
@@ -104,6 +111,7 @@ mod tests {
             Command::Details,
             Command::ToggleCard(Card::Vram),
             Command::CardUp(Card::Processes),
+            Command::Graph(Card::Network),
             Command::NextTheme,
             Command::Boost,
             Command::FanAuto,
@@ -119,5 +127,6 @@ mod tests {
         assert_eq!(Command::from_wire(""), None);
         assert_eq!(Command::from_wire("dock sideways"), None);
         assert_eq!(Command::from_wire("dock"), None);
+        assert_eq!(Command::from_wire("graph clock"), None);
     }
 }

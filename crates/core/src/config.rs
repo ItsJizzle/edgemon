@@ -70,6 +70,10 @@ pub enum Card {
 }
 
 impl Card {
+    /// The cards that can be drawn as a line graph.
+    pub const GRAPHABLE: [Card; 7] =
+        [Self::Cpu, Self::Gpu, Self::Ram, Self::Vram, Self::Disk, Self::Network, Self::Fans];
+
     pub const ALL: [Card; 11] = [
         Self::Clock,
         Self::Media,
@@ -156,6 +160,8 @@ pub struct Config {
     pub fan_off: f32,
     /// The cards on the strip, in order.
     pub cards: Vec<Card>,
+    /// Cards drawn as a line graph instead of a dial or a list.
+    pub graphs: Vec<Card>,
     /// Theme file name, without `.json`.
     pub theme: String,
 }
@@ -205,6 +211,7 @@ impl Default for Config {
             fan_on: 80.0,
             fan_off: 70.0,
             cards: Card::ALL.to_vec(),
+            graphs: Vec::new(),
             theme: "neon".into(),
         }
     }

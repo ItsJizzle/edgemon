@@ -97,6 +97,7 @@ cd ~/projects/edgemon && ./scripts/run.sh native
 | The three-bar button | **Cards**, **Dials**, **Look**, **Window** and **Quit** replace the cards; **Back** returns from a section |
 | CPU and GPU dials | Temperature in the middle, load on the first line below |
 | Click a dial card, or Menu > **Dials** > **CPU: temp** (or GPU, RAM, VRAM, Disk) | The dial steps to the next reading: temperature, load or used, clock speed, power |
+| Menu > **Graphs** > **CPU: dial** (or any other card listed) | That card becomes a line graph of the last minute, sliding left; press again for the dial |
 | Menu > **Window** > **Move edge**, four times | Cards fit on all four edges, nothing cut off |
 | Ctrl+Alt+E | Strip hides, then comes back |
 | Menu > **Window** > **Windows: beside**, then maximise a window | The window stops at the strip. Press it for **Windows: under** and the window goes underneath |
@@ -180,6 +181,7 @@ cd ~/projects/edgemon && ./scripts/run.sh native
 | Three-bar button > **Cards**, click a name or an arrow | The card hides or shows, or moves one place earlier |
 | **Look** > the theme's name | Next theme of six |
 | Click a dial | It steps to the next reading |
+| Three-bar button > **Graphs** > **CPU: dial** | The CPU card becomes a line graph of the last minute, sliding left. It takes a few seconds to draw the first line |
 | Play something in Spotify or a browser | Title, artist and a picture on the music card |
 | The three buttons on the music card | Previous, play or pause, next |
 | Control+Option+E | Strip hides, then comes back |

@@ -3,6 +3,7 @@
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
+use edgemon_core::history::History;
 use edgemon_core::config::Card;
 use edgemon_core::mac_media;
 use edgemon_core::media::{self, Control, Playing};
@@ -65,6 +66,9 @@ struct App {
     controller: Controller,
     sensors: Box<dyn Sensors>,
     reading: Reading,
+    history: History,
+    /// How long between graph frames, worked out from each new reading.
+    graph_frame: Duration,
     menu: Menu,
     menu_opened: Instant,
     window: Option<window::Id>,
@@ -153,6 +157,8 @@ impl App {
             controller,
             sensors: sensors::source(mock),
             reading: Reading::default(),
+            history: History::default(),
+            graph_frame: crate::graph::CALM,
             menu: Menu::Closed,
             menu_opened: Instant::now(),
             window: None,
@@ -166,6 +172,7 @@ impl App {
             app.show_playing(Some(media::mock()));
         }
         app.reading = app.sensors.read(false);
+        app.history.push(Instant::now(), &app.reading);
         let task = app.open();
         (app, task)
     }
@@ -190,6 +197,13 @@ impl App {
             }
         }
         self.sensors.read(processes)
+    }
+
+    /// A new reading, kept for the graphs too.
+    fn refresh(&mut self) {
+        self.reading = self.read();
+        self.history.push(Instant::now(), &self.reading);
+        self.graph_frame = strip::graph_frame(&self.scene());
     }
 
     fn show_playing(&mut self, playing: Option<Playing>) {
@@ -236,7 +250,7 @@ impl App {
 
     fn update(&mut self, message: Message) -> Task<Message> {
         match message {
-            Message::Tick => self.reading = self.read(),
+            Message::Tick => self.refresh(),
             Message::Menu(page) => {
                 self.menu = page;
                 self.menu_opened = Instant::now();
@@ -264,7 +278,7 @@ impl App {
                     Effect::Show => {
                         // Read now, so the cards do not show old numbers.
                         let task = self.open();
-                        self.reading = self.read();
+                        self.refresh();
                         task
                     }
                     Effect::Hide => self.close(),
@@ -294,6 +308,8 @@ impl App {
         // Only while the menu is arriving, so an idle strip costs nothing.
         if self.window.is_some() && strip::menu_moving(&self.scene()) {
             all.push(iced::time::every(Duration::from_millis(16)).map(|_| Message::Frame));
+        } else if self.window.is_some() && strip::graph_moving(&self.scene()) {
+            all.push(iced::time::every(self.graph_frame).map(|_| Message::Frame));
         }
         // Hidden means no timer, so no readings and no redraws.
         if self.window.is_some() {
@@ -316,6 +332,7 @@ impl App {
             config: &self.controller.config,
             look: self.look(),
             reading: &self.reading,
+            history: &self.history,
             playing: self.playing.as_ref(),
             art: self.art.as_ref().map(|(_, handle)| handle),
             menu: self.menu,

@@ -2,15 +2,17 @@
 //! the fan and menu buttons pinned at the end. The window around it belongs to
 //! `app.rs` (Linux) and `mac.rs`.
 
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use edgemon_core::config::{Card, Config, Dial};
+use edgemon_core::history::History;
 use edgemon_core::media::{Control, Playing};
 use edgemon_core::sensors::Reading;
 use edgemon_core::{Command, Controller, Edge};
 use iced::widget::{container, image, Column, Row};
 use iced::{Alignment, Element, Length, Size};
 
+use crate::graph;
 use crate::cards::{self, Style, GAP};
 use crate::controls::{self, FanButtons, Item};
 
@@ -23,6 +25,8 @@ pub enum Menu {
     Cards,
     /// What each dial shows.
     Dials,
+    /// Which cards are line graphs.
+    Graphs,
     /// Theme and size.
     Look,
     /// Where the strip sits.
@@ -42,6 +46,8 @@ pub struct Scene<'a> {
     pub config: &'a Config,
     pub look: &'a Style,
     pub reading: &'a Reading,
+    /// Earlier readings, for graphs.
+    pub history: &'a History,
     pub playing: Option<&'a Playing>,
     pub art: Option<&'a image::Handle>,
     pub menu: Menu,
@@ -80,7 +86,8 @@ pub fn view<'a>(scene: Scene<'a>, size: Size) -> Element<'a, Action> {
         let from = if matches!(config.edge, Edge::Left | Edge::Top) { -1.0 } else { 1.0 };
         controls::menu(look, items, elapsed, (cross, room), vertical, from)
     } else {
-        let panels = panels(config, scene.offered, scene.reading, scene.playing);
+        let past = Some((scene.history, Instant::now()));
+        let panels = panels(config, scene.offered, scene.reading, scene.playing, past);
         let grid = cards::grid(panels, cross, room, vertical);
         let dial = |card| Action::Command(Command::Dial(card));
         cards::view(grid, look, scene.art, vertical, Action::Media, dial)
@@ -112,10 +119,11 @@ fn panels(
     offered: &[Card],
     reading: &Reading,
     playing: Option<&Playing>,
+    past: Option<(&History, Instant)>,
 ) -> Vec<cards::Panel> {
     let mut config = config.clone();
     config.cards.retain(|card| offered.contains(card));
-    cards::panels(reading, &config, playing)
+    cards::panels(reading, &config, playing, past)
 }
 
 /// The buttons on the page that is open. Each sub-page starts with Back.
@@ -130,6 +138,7 @@ fn menu_items(scene: &Scene, vertical: bool) -> Vec<Item<Action>> {
         Menu::Main => vec![
             page("Cards", Menu::Cards),
             page("Dials", Menu::Dials),
+            page("Graphs", Menu::Graphs),
             page("Look", Menu::Look),
             page("Window", Menu::Window),
             button("Quit", Command::Quit),
@@ -147,6 +156,35 @@ fn menu_items(scene: &Scene, vertical: bool) -> Vec<Item<Action>> {
                 }
             }
             buttons
+        }
+        Menu::Graphs => {
+            let mut items = vec![Item {
+                label: "Back".into(),
+                on: true,
+                message: Action::Menu(Menu::Main),
+                extra: None,
+            }];
+            // One button for each card on show that can be a graph, lit when it is.
+            for card in config.cards.iter().copied() {
+                if Card::GRAPHABLE.contains(&card)
+                    && scene.offered.contains(&card)
+                    && cards::available(card, scene.reading)
+                {
+                    let on = config.graphs.contains(&card);
+                    let kind = match card {
+                        _ if on => "graph",
+                        Card::Network | Card::Fans => "list",
+                        _ => "dial",
+                    };
+                    items.push(Item {
+                        label: format!("{}: {kind}", card_label(card)),
+                        on,
+                        message: Action::Command(Command::Graph(card)),
+                        extra: None,
+                    });
+                }
+            }
+            return items;
         }
         Menu::Look => vec![
             back,
@@ -209,6 +247,27 @@ pub fn menu_moving(scene: &Scene) -> bool {
     scene.menu_opened.elapsed().as_secs_f32() * 1000.0 < controls::arrival(items) + 50.0
 }
 
+/// True while there is a graph on show, which scrolls all the time.
+pub fn graph_moving(scene: &Scene) -> bool {
+    let config = scene.config;
+    scene.menu == Menu::Closed
+        && config.cards.iter().any(|card| {
+            config.graphs.contains(card)
+                && scene.offered.contains(card)
+                && cards::available(*card, scene.reading)
+        })
+}
+
+/// How long until the next graph frame, from what the graphs hold now.
+pub fn graph_frame(scene: &Scene) -> Duration {
+    let past = Some((scene.history, Instant::now()));
+    let panels = panels(scene.config, scene.offered, scene.reading, scene.playing, past);
+    // About the height of a plot on a side edge.
+    let tall = (scene.config.thickness as f32 * 0.5).clamp(30.0, 64.0);
+    let frames = panels.iter().filter_map(cards::Panel::plot).map(|plot| graph::frame(plot, tall));
+    frames.min().unwrap_or(graph::CALM)
+}
+
 /// Make the cover picture ready once, not on every redraw.
 pub fn ready_art(ready: &mut Option<(u64, image::Handle)>, playing: Option<&Playing>) {
     let art = playing.and_then(|p| p.art.as_ref());
@@ -238,7 +297,7 @@ pub fn float_size(
 ) -> (u32, u32) {
     let vertical = config.edge.is_vertical();
     let cross = config.thickness.saturating_sub(8) as f32;
-    let panels = panels(config, offered, reading, playing);
+    let panels = panels(config, offered, reading, playing, None);
     let cards = cards::grid(panels, cross, f32::MAX, vertical).length(vertical);
     let length = cards + controls::bar_length(true, vertical) + GAP + 8.0;
     if vertical {

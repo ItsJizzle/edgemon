@@ -4,7 +4,7 @@
 use edgemon_core::Edge;
 use objc2::MainThreadMarker;
 use objc2_app_kit::{
-    NSApplication, NSApplicationActivationPolicy, NSScreen, NSView, NSWindowCollectionBehavior,
+    NSApplication, NSApplicationActivationPolicy, NSColorSpace, NSScreen, NSView, NSWindowCollectionBehavior,
 };
 use objc2_foundation::{NSPoint, NSRect, NSSize};
 use raw_window_handle::RawWindowHandle;
@@ -109,6 +109,7 @@ pub fn place(window: &dyn iced::window::Window, place: &Place) -> Vec<String> {
         // The size asked for is the strip's own; the title bar comes on top.
         rect = ns_window.frameRectForContentRect(rect);
     }
+    ns_window.setColorSpace(Some(&NSColorSpace::deviceRGBColorSpace()));
     ns_window.setFrame_display(rect, true);
     ns_window.orderFrontRegardless();
     names

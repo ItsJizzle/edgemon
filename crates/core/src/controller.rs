@@ -90,6 +90,15 @@ impl Controller {
                     None => cards.push(card),
                 }
             }
+            Command::Graph(card) => {
+                let graphs = &mut self.config.graphs;
+                match graphs.iter().position(|c| *c == card) {
+                    Some(index) => {
+                        graphs.remove(index);
+                    }
+                    None => graphs.push(card),
+                }
+            }
             Command::CardUp(card) => {
                 let cards = &mut self.config.cards;
                 if let Some(index) = cards.iter().position(|c| *c == card).filter(|i| *i > 0) {
@@ -117,6 +126,7 @@ impl Controller {
             Command::Details
                 | Command::FanAuto
                 | Command::ToggleCard(_)
+                | Command::Graph(_)
                 | Command::CardUp(_)
                 | Command::NextTheme
         ) {

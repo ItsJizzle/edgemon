@@ -7,6 +7,8 @@ mod cards;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod controls;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
+mod graph;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 mod icons;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod media;

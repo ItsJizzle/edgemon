@@ -1,10 +1,13 @@
 //! The cards: what each one says, how big it is, and how it is drawn. A card is
-//! a clock, an arc gauge with lines of detail, or a list. Colours and shapes
-//! come from the theme.
+//! a clock, an arc gauge with lines of detail, a line graph (`graph.rs`), or a
+//! list. Colours and shapes come from the theme.
 
+use std::cell::RefCell;
 use std::f32::consts::PI;
+use std::time::Instant;
 
 use edgemon_core::config::{Card, Config, Dial};
+use edgemon_core::history::{History, SPAN};
 use edgemon_core::media::{Control, Playing};
 use edgemon_core::sensors::{Disk, LocalTime, Memory, Processor, Reading};
 use edgemon_core::theme::{Rgb, Theme as ThemeFile};
@@ -14,6 +17,7 @@ use iced::widget::{mouse_area, Column, Row};
 use iced::widget::text::Alignment as Align;
 use iced::{alignment, mouse, Color, Element, Font, Length, Point, Radians, Rectangle, Renderer, Size, Theme};
 
+use crate::graph::{self, Plot, Trace, DELAY};
 use crate::media::{self, Song};
 
 /// A theme file turned into what drawing needs.
@@ -103,7 +107,7 @@ impl Style {
     }
 
     /// `arc_from` at 0, `arc_to` at 1.
-    fn blend(&self, share: f32) -> Color {
+    pub fn blend(&self, share: f32) -> Color {
         let mix = |a: f32, b: f32| a + (b - a) * share;
         let (a, b) = (self.arc_from, self.arc_to);
         Color::from_rgb(mix(a.r, b.r), mix(a.g, b.g), mix(a.b, b.b))
@@ -134,6 +138,12 @@ enum Body {
         value: String,
         lines: Vec<String>,
     },
+    Graph {
+        /// The newest reading, in words.
+        value: String,
+        lines: Vec<String>,
+        plot: Plot,
+    },
     /// Rows of name and value under a heading.
     List(Vec<(String, String)>),
     Clock {
@@ -153,6 +163,23 @@ pub struct Panel {
 }
 
 impl Panel {
+    /// Everything but a graph's moving line, to tell whether the rest of the
+    /// card has to be drawn again.
+    fn face(&self) -> String {
+        match &self.body {
+            Body::Graph { value, lines, .. } => format!("{} {value} {lines:?}", self.name),
+            _ => format!("{self:?}"),
+        }
+    }
+
+    /// The line of a graph card.
+    pub fn plot(&self) -> Option<&Plot> {
+        match &self.body {
+            Body::Graph { plot, .. } => Some(plot),
+            _ => None,
+        }
+    }
+
     fn on(mut self, card: Card) -> Self {
         self.card = Some(card);
         self
@@ -174,68 +201,175 @@ pub fn available(card: Card, reading: &Reading) -> bool {
     }
 }
 
-/// The cards to draw, in the chosen order.
-pub fn panels(reading: &Reading, config: &Config, playing: Option<&Playing>) -> Vec<Panel> {
+/// The cards to draw, in the chosen order. `past` holds the earlier readings
+/// for graphs, and the time now.
+pub fn panels(
+    reading: &Reading,
+    config: &Config,
+    playing: Option<&Playing>,
+    past: Option<(&History, Instant)>,
+) -> Vec<Panel> {
     let mut panels = Vec::new();
     for card in &config.cards {
-        match card {
-            Card::Clock => panels.extend(reading.time.map(clock_face)),
-            Card::Media => panels.push(Panel {
-                name: "Music".into(),
-                card: None,
-                body: Body::Media(playing.map(Song::new)),
-            }),
-            Card::Cpu => panels.push(processor(Card::Cpu, &reading.cpu, config.cpu_dial)),
-            Card::Gpu => panels.extend(
-                reading.gpu.as_ref().map(|gpu| processor(Card::Gpu, gpu, config.gpu_dial)),
-            ),
-            Card::Ram => {
-                panels.extend(reading.ram.as_ref().map(|ram| memory(ram, config.ram_dial)))
-            }
-            Card::Vram => panels
-                .extend(reading.vram.as_ref().map(|vram| video_memory(vram, config.vram_dial))),
-            Card::Disk => {
-                let many = reading.disks.len() > 1;
-                panels.extend(reading.disks.iter().enumerate().map(|(index, d)| {
-                    let name = if many { format!("Disk {}", index + 1) } else { "Disk".into() };
-                    disk(&name, d, config.disk_dial)
-                }));
-            }
-            Card::Network => panels.extend(reading.network.map(|net| {
-                let rows = vec![("↓".into(), rate(net.down)), ("↑".into(), rate(net.up))];
-                list("Net Mb/s", rows)
-            })),
-            Card::Fans => {
-                if !reading.fans.is_empty() {
-                    let rows =
-                        reading.fans.iter().map(|f| (f.name.clone(), f.rpm.to_string())).collect();
-                    panels.push(list("Fans RPM", rows));
-                }
-            }
-            Card::Uptime => panels.extend(
-                reading.uptime_secs.map(|s| list("Uptime", vec![(uptime(s), String::new())])),
-            ),
-            Card::Processes => {
-                let mut rows: Vec<(String, String)> = reading
-                    .processes
-                    .iter()
-                    .map(|p| (p.name.clone(), format!("{:.0}%", p.cpu)))
-                    .collect();
-                if rows.is_empty() {
-                    rows.push(("…".into(), String::new()));
-                }
-                panels.push(list("Top CPU", rows));
+        let first = panels.len();
+        add(&mut panels, *card, reading, config, playing);
+        if config.graphs.contains(card) && Card::GRAPHABLE.contains(card) {
+            for (index, panel) in panels[first..].iter_mut().enumerate() {
+                draw_as_graph(panel, *card, index, reading, config, past);
             }
         }
     }
     if !config.details {
         for panel in &mut panels {
-            if let Body::Gauge { lines, .. } = &mut panel.body {
+            if let Body::Gauge { lines, .. } | Body::Graph { lines, .. } = &mut panel.body {
                 lines.clear();
             }
         }
     }
     panels
+}
+
+/// The panel, or panels, one card makes of one reading.
+fn add(
+    panels: &mut Vec<Panel>,
+    card: Card,
+    reading: &Reading,
+    config: &Config,
+    playing: Option<&Playing>,
+) {
+    match card {
+        Card::Clock => panels.extend(reading.time.map(clock_face)),
+        Card::Media => panels.push(Panel {
+            name: "Music".into(),
+            card: None,
+            body: Body::Media(playing.map(Song::new)),
+        }),
+        Card::Cpu => panels.push(processor(Card::Cpu, &reading.cpu, config.cpu_dial)),
+        Card::Gpu => panels.extend(
+            reading.gpu.as_ref().map(|gpu| processor(Card::Gpu, gpu, config.gpu_dial)),
+        ),
+        Card::Ram => {
+            panels.extend(reading.ram.as_ref().map(|ram| memory(ram, config.ram_dial)))
+        }
+        Card::Vram => panels
+            .extend(reading.vram.as_ref().map(|vram| video_memory(vram, config.vram_dial))),
+        Card::Disk => {
+            let many = reading.disks.len() > 1;
+            panels.extend(reading.disks.iter().enumerate().map(|(index, d)| {
+                let name = if many { format!("Disk {}", index + 1) } else { "Disk".into() };
+                disk(&name, d, config.disk_dial)
+            }));
+        }
+        Card::Network => panels.extend(reading.network.map(|net| {
+            let rows = vec![("↓".into(), rate(net.down)), ("↑".into(), rate(net.up))];
+            list("Net Mb/s", rows)
+        })),
+        Card::Fans => {
+            if !reading.fans.is_empty() {
+                let rows =
+                    reading.fans.iter().map(|f| (f.name.clone(), f.rpm.to_string())).collect();
+                panels.push(list("Fans RPM", rows));
+            }
+        }
+        Card::Uptime => panels.extend(
+            reading.uptime_secs.map(|s| list("Uptime", vec![(uptime(s), String::new())])),
+        ),
+        Card::Processes => {
+            let mut rows: Vec<(String, String)> = reading
+                .processes
+                .iter()
+                .map(|p| (p.name.clone(), format!("{:.0}%", p.cpu)))
+                .collect();
+            if rows.is_empty() {
+                rows.push(("…".into(), String::new()));
+            }
+            panels.push(list("Top CPU", rows));
+        }
+    }
+}
+
+/// The most a graph of speeds or fans reaches, from each age and value. A new
+/// reading counts for more as it scrolls into view, and an old one for less as
+/// it leaves, so the scale glides instead of jumping.
+fn ceiling(values: impl Iterator<Item = (f32, f64)>, least: f64) -> f64 {
+    let oldest = f64::from(SPAN.as_secs_f32() + DELAY + 2.0);
+    let weight = |age: f32| {
+        let coming = f64::from(age / DELAY).clamp(0.0, 1.0);
+        coming * ((oldest - f64::from(age)) / 2.0).clamp(0.0, 1.0)
+    };
+    values.map(|(age, value)| value * weight(age)).fold(least, f64::max) * 1.15
+}
+
+/// Turn a card's dial or list into a graph of the same readings.
+fn draw_as_graph(
+    panel: &mut Panel,
+    card: Card,
+    index: usize,
+    reading: &Reading,
+    config: &Config,
+    past: Option<(&History, Instant)>,
+) {
+    let samples: Vec<(f32, &Reading)> = match past {
+        Some((history, now)) => history.samples(now).collect(),
+        None => Vec::new(),
+    };
+    let clock = past.map_or(0.0, |(history, now)| history.clock(now));
+    let trace = |main: bool, level: &dyn Fn(&Reading) -> Option<f32>| Trace {
+        points: samples.iter().filter_map(|(age, r)| Some((*age, level(r)?))).collect(),
+        main,
+    };
+    let (value, lines, traces) = match card {
+        Card::Network => {
+            let Some(net) = reading.network else { return };
+            // At least one megabit a second, so a quiet line stays low.
+            let top = ceiling(
+                samples.iter().filter_map(|(age, r)| Some((*age, r.network?))).flat_map(
+                    |(age, n)| [(age, n.down), (age, n.up)],
+                ),
+                125_000.0,
+            );
+            let traces = vec![
+                trace(false, &|r| r.network.map(|n| (n.up / top) as f32)),
+                trace(true, &|r| r.network.map(|n| (n.down / top) as f32)),
+            ];
+            (format!("↓ {}", rate(net.down)), vec![format!("↑ {}", rate(net.up))], traces)
+        }
+        Card::Fans => {
+            let Some(first) = reading.fans.first() else { return };
+            let top = ceiling(
+                samples.iter().flat_map(|(age, r)| r.fans.iter().map(|f| (*age, f.rpm.into()))),
+                1000.0,
+            );
+            let level = |r: &Reading, at: usize| {
+                r.fans.get(at).map(|fan| (f64::from(fan.rpm) / top) as f32)
+            };
+            let traces = (0..reading.fans.len().min(3))
+                .rev()
+                .map(|at| trace(at == 0, &|r| level(r, at)))
+                .collect();
+            let others = reading.fans.iter().skip(1).take(2);
+            let lines = others.map(|f| format!("{} {}", f.name, f.rpm)).collect();
+            (format!("{}", first.rpm), lines, traces)
+        }
+        _ => {
+            let Body::Gauge { value, lines, .. } = &panel.body else { return };
+            // Each earlier reading goes through the same rules as the dial, so
+            // the line's height is what the arc would have shown.
+            let level = |r: &Reading| {
+                let mut then = Vec::new();
+                add(&mut then, card, r, config, None);
+                match then.get(index).map(|p| &p.body) {
+                    Some(Body::Gauge { fill, .. }) => Some(fill / 100.0),
+                    _ => None,
+                }
+            };
+            (value.clone(), lines.clone(), vec![trace(true, &level)])
+        }
+    };
+    if card == Card::Fans {
+        panel.name = "Fans RPM".into();
+    }
+    panel.body = Body::Graph { value, lines, plot: Plot { traces, clock } };
 }
 
 /// Cell width at which vertical text is full size, and cell height for rows.
@@ -253,6 +387,12 @@ const DIAL_SHARE: f32 = 0.82;
 const DIAL_ALONE: f32 = 0.95;
 /// Width of clocks and empty music cards in a top or bottom strip.
 const CLOCK_WIDTH: f32 = 92.0;
+/// A graph's heading, its least and most height, and its width in a top or
+/// bottom strip.
+const HEAD: f32 = 17.0;
+const PLOT_MIN: f32 = 30.0;
+const PLOT_MAX: f32 = 64.0;
+const GRAPH_WIDTH: f32 = 136.0;
 
 /// The dial's side in `room` points across, at text scale `k`.
 fn dial_side(room: f32, k: f32, lines: usize) -> f32 {
@@ -269,7 +409,7 @@ impl Panel {
         match &self.body {
             Body::Clock { .. } | Body::Media(_) => true,
             Body::List(rows) => rows.len() > 2,
-            Body::Gauge { .. } => false,
+            Body::Gauge { .. } | Body::Graph { .. } => false,
         }
     }
 
@@ -292,6 +432,10 @@ impl Panel {
                     side + 76.0
                 }
             }
+            (Body::Graph { lines, .. }, true) => {
+                HEAD + (room * 0.5).clamp(PLOT_MIN, PLOT_MAX) + lines.len() as f32 * LINE + 4.0
+            }
+            (Body::Graph { .. }, false) => GRAPH_WIDTH,
             (Body::Clock { .. }, true) => 2.0 * LINE + 10.0,
             (Body::Clock { .. }, false) | (Body::Media(None), false) => CLOCK_WIDTH,
             (Body::Media(None), true) => 2.0 * LINE + 4.0,
@@ -811,26 +955,72 @@ impl Pen<'_, '_> {
     }
 }
 
+/// The part of a card that stays put between readings. The drawing library
+/// repaints anything it was not handed back unchanged, so this is kept.
+#[derive(Default)]
+pub struct Kept {
+    cache: canvas::Cache,
+    face: RefCell<String>,
+}
+
+/// Where a graph's line goes, inside a card of this size.
+fn graph_area(card: Size, k: f32, lines: usize) -> (Rectangle, usize) {
+    let (pad, head, line) = (PAD * k, HEAD * k, LINE * k);
+    let width = (card.width - 2.0 * pad).max(1.0);
+    let height = (card.height - 2.0 * pad).max(1.0);
+    // Lines go under the graph, if it keeps a useful height.
+    let count = if height - head - lines as f32 * line >= 22.0 * k { lines } else { 0 };
+    let tall = (height - head - count as f32 * line - 2.0 * k).max(1.0);
+    let area = Rectangle { x: pad + 2.0 * k, y: pad + head, width: width - 5.0 * k, height: tall };
+    (area, count)
+}
+
 impl<Message> canvas::Program<Message> for Drawn<'_> {
-    type State = ();
+    type State = Kept;
 
     fn draw(
         &self,
-        _state: &(),
+        kept: &Kept,
         renderer: &Renderer,
         _theme: &Theme,
         bounds: Rectangle,
         _cursor: mouse::Cursor,
     ) -> Vec<canvas::Geometry> {
-        let mut frame = canvas::Frame::new(renderer, bounds.size());
+        let face = format!("{:?} {} {}", self.style, self.scale, self.panel.face());
+        if *kept.face.borrow() != face {
+            kept.cache.clear();
+            *kept.face.borrow_mut() = face;
+        }
+        let still = kept.cache.draw(renderer, bounds.size(), |frame| self.still(frame, bounds.size()));
+        let Body::Graph { lines, plot, .. } = &self.panel.body else {
+            return vec![still];
+        };
+        let k = self.scale;
+        let (area, _) = graph_area(bounds.size(), k, lines.len());
+        // Only this much is repainted as the line moves: room for the dot and glow.
+        let spill = 7.0 * k;
+        let region = Rectangle {
+            x: (area.x - spill).max(0.0),
+            y: (area.y - spill).max(0.0),
+            width: area.width + 2.0 * spill,
+            height: area.height + 2.0 * spill,
+        };
+        let mut moving = canvas::Frame::with_bounds(renderer, region);
+        graph::draw(&mut moving, self.style, area, plot, k);
+        vec![still, moving.into_geometry()]
+    }
+}
+
+impl Drawn<'_> {
+    fn still(&self, frame: &mut canvas::Frame, size: Size) {
         let (k, style) = (self.scale, self.style);
         let line = LINE * k;
         let pad = PAD * k;
         let name = &self.panel.name;
 
-        let (card_width, card_height) = (bounds.width, bounds.height);
+        let (card_width, card_height) = (size.width, size.height);
         if style.cyber {
-            cyber_panel(&mut frame, style, card_width, card_height, k);
+            cyber_panel(frame, style, card_width, card_height, k);
         } else {
             let shape = canvas::Path::rounded_rectangle(
                 Point::ORIGIN,
@@ -842,7 +1032,7 @@ impl<Message> canvas::Program<Message> for Drawn<'_> {
 
         let width = (card_width - 2.0 * pad).max(1.0);
         let height = (card_height - 2.0 * pad).max(1.0);
-        let mut pen = Pen { frame: &mut frame, style, origin: Point::new(pad, pad) };
+        let mut pen = Pen { frame, style, origin: Point::new(pad, pad) };
         // Cyberpunk writes its labels as yellow tags.
         let tag = if style.cyber { name.to_uppercase() } else { name.clone() };
         let tag_color = if style.cyber { style.border } else { style.dim };
@@ -884,6 +1074,21 @@ impl<Message> canvas::Program<Message> for Drawn<'_> {
                     pen.centred(text, x, y, room, style.text, 11.0 * k);
                 }
             }
+            Body::Graph { value, lines, .. } => {
+                let head = HEAD * k;
+                let (area, count) = graph_area(size, k, lines.len());
+                // The number gets the room it needs; the name takes what is left.
+                let big = fitted(value, width * 0.6, 14.0 * k);
+                let used = value.chars().count() as f32 * big * LETTER;
+                let room = (width - used - 4.0 * k).max(1.0);
+                let small = fitted(&tag, room, 10.0 * k);
+                pen.write(&tag, 1.0, head / 2.0, tag_color, small, Align::Left);
+                pen.write(value, width - 1.0, head / 2.0, style.text, big, Align::Right);
+                for (index, text) in lines.iter().take(count).enumerate() {
+                    let y = head + area.height + 2.0 * k + (index as f32 + 0.5) * line;
+                    pen.centred(text, width / 2.0, y, width, style.text, 11.0 * k);
+                }
+            }
             Body::Clock { time, date } => {
                 let middle = height / 2.0;
                 let x = width / 2.0;
@@ -919,7 +1124,6 @@ impl<Message> canvas::Program<Message> for Drawn<'_> {
                 }
             }
         }
-        vec![frame.into_geometry()]
     }
 }
 
@@ -1016,25 +1220,25 @@ mod tests {
         let reading = Mock::default().read(true);
         let mut config = Config::default();
         assert_eq!(
-            names(&panels(&reading, &config, None)),
+            names(&panels(&reading, &config, None, None)),
             [
                 "Clock", "Music", "CPU", "GPU", "RAM", "VRAM", "Disk", "Net Mb/s", "Fans RPM", "Uptime",
                 "Top CPU"
             ]
         );
         config.cards = vec![Card::Network, Card::Cpu];
-        assert_eq!(names(&panels(&reading, &config, None)), ["Net Mb/s", "CPU"]);
+        assert_eq!(names(&panels(&reading, &config, None, None)), ["Net Mb/s", "CPU"]);
     }
 
     #[test]
     fn leaves_out_sensors_that_do_not_exist() {
         let empty = Reading::default();
-        assert_eq!(names(&panels(&empty, &Config::default(), None)), ["Music", "CPU", "Top CPU"]);
+        assert_eq!(names(&panels(&empty, &Config::default(), None, None)), ["Music", "CPU", "Top CPU"]);
         assert!(!available(Card::Fans, &empty));
     }
 
     fn all(reading: &Reading) -> Vec<Panel> {
-        panels(reading, &Config::default(), Some(&edgemon_core::media::mock()))
+        panels(reading, &Config::default(), Some(&edgemon_core::media::mock()), None)
     }
 
     #[test]
@@ -1063,11 +1267,11 @@ mod tests {
         let reading = Mock::default().read(true);
         let mut config = Config { cards: vec![Card::Cpu, Card::Gpu], ..Config::default() };
         let scale = |config: &Config| {
-            grid(panels(&reading, config, None), 202.0, 700.0, true).scale
+            grid(panels(&reading, config, None, None), 202.0, 700.0, true).scale
         };
         assert!(scale(&config) > 1.3);
         config.details = false;
-        assert!(grid(panels(&reading, &config, None), 202.0, 700.0, true)
+        assert!(grid(panels(&reading, &config, None, None), 202.0, 700.0, true)
             .lanes
             .iter()
             .flatten()
@@ -1208,7 +1412,7 @@ mod tests {
         });
         let strips = sets.map(|(config, width)| {
             let (cross, room) = (width - 8.0, 792.0 - controls::bar_length(false, true) - GAP);
-            let panels = panels(&reading, &config, Some(&song));
+            let panels = panels(&reading, &config, Some(&song), None);
             let cards =
                 view::<()>(grid(panels, cross, room, true), &styles[1], art, true, |_| (), |_| ());
             let background = styles[1].background;
@@ -1238,6 +1442,100 @@ mod tests {
         });
         let page = Column::with_children(strips).spacing(10);
         save("top.png".into(), page.into(), Size::new(1423.0, 940.0));
+    }
+
+    /// A minute of made-up readings, with the time of the last one.
+    fn past() -> (History, Reading, Instant) {
+        let mut sensors = Mock::default();
+        let (mut history, start) = (History::default(), Instant::now());
+        let mut reading = sensors.read(false);
+        for second in 0..64 {
+            reading = sensors.read(false);
+            history.push(start + std::time::Duration::from_secs(second), &reading);
+        }
+        (history, reading, start + std::time::Duration::from_millis(63_400))
+    }
+
+    #[test]
+    fn a_graph_follows_the_same_readings_as_its_dial() {
+        let (history, reading, now) = past();
+        let config = Config {
+            cards: vec![Card::Cpu, Card::Network, Card::Clock],
+            graphs: vec![Card::Cpu, Card::Network, Card::Clock],
+            ..Config::default()
+        };
+        let panels = panels(&reading, &config, None, Some((&history, now)));
+        let plot = |at: usize| match &panels[at].body {
+            Body::Graph { value, plot, .. } => (value.clone(), plot.clone()),
+            other => panic!("expected a graph, not {other:?}"),
+        };
+        let (value, cpu) = plot(0);
+        assert_eq!(value, format!("{:.0}°", reading.cpu.temp_c.unwrap()));
+        assert_eq!(cpu.traces[0].points.len(), 64);
+        let newest = cpu.traces[0].points[63];
+        assert!((newest.1 - reading.cpu.temp_c.unwrap() / 100.0).abs() < 0.001);
+        // Upload and download share one scale, and neither leaves the graph.
+        let (_, net) = plot(1);
+        assert_eq!(net.traces.len(), 2);
+        assert!(net.traces.iter().flat_map(|t| &t.points).all(|(_, l)| (0.0..=1.0).contains(l)));
+        // A clock has nothing to plot.
+        assert!(matches!(panels[2].body, Body::Clock { .. }));
+    }
+
+    #[test]
+    fn graphs_fit_too() {
+        let (history, reading, now) = past();
+        let config = Config { graphs: Card::GRAPHABLE.to_vec(), ..Config::default() };
+        for cross in [64.0, 88.0, 132.0, 272.0] {
+            for vertical in [true, false] {
+                let cards = panels(&reading, &config, None, Some((&history, now)));
+                let grid = grid(cards, cross, 700.0, vertical);
+                assert!(grid.length(vertical) <= 700.5, "{cross} {vertical}");
+            }
+        }
+    }
+
+    /// Strips with every graph, in every theme. Run like `snapshots`.
+    #[test]
+    fn graph_snapshots() {
+        let Some(folder) = std::env::var_os("EDGEMON_SNAPSHOTS") else {
+            return;
+        };
+        let (history, reading, now) = past();
+        let styles: Vec<Style> = edgemon_core::theme::all().iter().map(Style::new).collect();
+        let config = Config {
+            cards: vec![Card::Cpu, Card::Gpu, Card::Ram, Card::Network],
+            graphs: Card::GRAPHABLE.to_vec(),
+            ..Config::default()
+        };
+        fn page<'a>(
+            style: &'a Style,
+            width: f32,
+            (reading, config, past): (&Reading, &Config, (&History, Instant)),
+        ) -> Element<'a, ()> {
+            let cards = panels(reading, config, None, Some(past));
+            let grid = grid(cards, width - 8.0, 792.0, true);
+            let background = style.background;
+            let cards: Element<'a, ()> = view(grid, style, None, true, |_| (), |_| ());
+            iced::widget::container(cards)
+                .padding(4)
+                .width(width)
+                .height(560.0)
+                .style(move |_| background.into())
+                .into()
+        }
+        let data = (&reading, &config, (&history, now));
+        let save = |name: &str, strips: Vec<Element<'_, ()>>, wide: f32| {
+            let file = std::path::Path::new(&folder).join(name);
+            let size = Size::new(wide, 560.0);
+            let row: Element<'_, ()> = Row::with_children(strips).spacing(10).into();
+            let mut screen = iced_test::Simulator::with_size(iced::Settings::default(), size, row);
+            let shot = screen.snapshot(&Theme::Dark).expect("drawing");
+            assert!(shot.matches_image(file).expect("saving"));
+        };
+        save("graph-themes.png", styles.iter().map(|s| page(s, 120.0, data)).collect(), 770.0);
+        let sizes = [72.0, 96.0, 210.0, 280.0];
+        save("graph-sizes.png", sizes.map(|w| page(&styles[0], w, data)).into(), 690.0);
     }
 
     #[test]

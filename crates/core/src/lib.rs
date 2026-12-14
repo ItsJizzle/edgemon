@@ -6,6 +6,7 @@ pub mod controller;
 #[cfg(target_os = "linux")]
 pub mod coolercontrol;
 pub mod fans;
+pub mod history;
 #[cfg(target_os = "linux")]
 pub mod hotkey;
 #[cfg(target_os = "linux")]
@@ -46,6 +47,8 @@ Options (with EdgeMon already running, these control it):
   --dial NAME     next reading on a dial: cpu, gpu, ram, vram or disk
   --card NAME     show or hide a card: clock, media, cpu, gpu, ram, vram,
                   disk, network, fans, uptime or processes
+  --graph NAME    a card as a line graph, or back: cpu, gpu, ram, vram, disk,
+                  network or fans
   --theme         next theme
   --details       extra readings under the dials, on/off
   --boost         fan boost on/off (needs CoolerControl set up)
@@ -84,7 +87,7 @@ pub fn start(variant: &str) -> Option<Launch> {
             other => {
                 let name = other.trim_start_matches("--");
                 let value = match name {
-                    "dock" | "dial" | "card" | "card-up" => args.next(),
+                    "dock" | "dial" | "graph" | "card" | "card-up" => args.next(),
                     _ => None,
                 };
                 command = Command::parse(name, value.as_deref());
