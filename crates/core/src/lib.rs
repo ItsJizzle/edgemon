@@ -1,13 +1,14 @@
-//! Everything the two builds share: settings, commands, the hotkey and the sensors.
-//! Neither build's drawing code lives here, so whichever one is kept, this stays.
+//! Settings, commands, the hotkey and the sensors. No drawing code lives here.
 
 pub mod command;
 pub mod config;
 pub mod controller;
-pub mod cpu;
 #[cfg(target_os = "linux")]
 pub mod hotkey;
 pub mod ipc;
+#[cfg(target_os = "linux")]
+mod linux;
+pub mod sensors;
 
 pub use command::Command;
 pub use config::{Config, Edge};
@@ -29,8 +30,11 @@ Options (with EdgeMon already running, these control it):
   --reserve       reserve screen space on/off (docked only)
   --size          next thickness
   --screen        next monitor
+  --cpu-dial      CPU dial: temperature or load
+  --gpu-dial      GPU dial: temperature or load
   --quit
-  --mock          fake readings (only when starting)";
+  --mock          fake readings (only when starting)
+  --sensors       print the readings once and exit";
 
 /// Read the command line. If EdgeMon is already running, pass the command to it
 /// and return `None` (the caller should just exit).
@@ -41,6 +45,10 @@ pub fn start(variant: &str) -> Option<Launch> {
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--mock" => mock = true,
+            "--sensors" => {
+                print_sensors();
+                return None;
+            }
             "--help" | "-h" => {
                 println!("{HELP}");
                 return None;
@@ -73,6 +81,13 @@ pub fn start(variant: &str) -> Option<Launch> {
         }
     }
     Some(Launch { controller, mock })
+}
+
+/// Two samples a second apart, so load and power have something to average.
+fn print_sensors() {
+    let mut source = sensors::source(false);
+    std::thread::sleep(std::time::Duration::from_secs(1));
+    println!("{:#?}", source.read());
 }
 
 /// Start listening for `--toggle` and friends, and for the global hotkey.

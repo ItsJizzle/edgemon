@@ -66,6 +66,8 @@ impl Controller {
                     .map_or(0, |index| (index + 1) % screens.len());
                 self.config.monitor = Some(screens[next].clone());
             }
+            Command::CpuDial => self.config.cpu_dial = self.config.cpu_dial.other(),
+            Command::GpuDial => self.config.gpu_dial = self.config.gpu_dial.other(),
             _ => {}
         }
         if self.config == before {
@@ -73,6 +75,10 @@ impl Controller {
         }
         self.save();
 
+        // A dial only changes what is drawn, so the window can stay as it is.
+        if matches!(command, Command::CpuDial | Command::GpuDial) {
+            return Effect::Nothing;
+        }
         if self.visible {
             Effect::Rebuild
         } else {
@@ -104,7 +110,7 @@ impl Controller {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::Edge;
+    use crate::config::{Dial, Edge};
 
     fn controller() -> Controller {
         Controller::new(Config::default(), None)
@@ -124,6 +130,14 @@ mod tests {
         assert_eq!(c.apply(Command::Dock(Edge::Top), &[]), Effect::Nothing);
         c.apply(Command::Hide, &[]);
         assert_eq!(c.apply(Command::NextSize, &[]), Effect::Show);
+    }
+
+    #[test]
+    fn dials_start_on_temperature_and_swap_without_reopening() {
+        let mut c = controller();
+        assert_eq!((c.config.cpu_dial, c.config.gpu_dial), (Dial::Temp, Dial::Temp));
+        assert_eq!(c.apply(Command::CpuDial, &[]), Effect::Nothing);
+        assert_eq!((c.config.cpu_dial, c.config.gpu_dial), (Dial::Load, Dial::Temp));
     }
 
     #[test]

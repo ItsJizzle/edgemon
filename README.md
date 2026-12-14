@@ -1,6 +1,6 @@
 # EdgeMon
 
-A slim, edge-docked system monitor. So far: an empty strip with one CPU gauge, for Linux (KDE).
+A slim, edge-docked system monitor. So far: live CPU, GPU, RAM and video memory cards, for Linux (KDE).
 
 ## First time on Bazzite
 
@@ -54,22 +54,30 @@ cd ~/projects/edgemon && ./scripts/run.sh native
 
 | Try | You should see |
 |---|---|
-| Start | A black strip on the right edge; the gauge updates every second |
-| First start | A KDE box asking about a shortcut. Accept it |
+| Start | A black strip with CPU, GPU, RAM and VRAM gauges updating every second |
+| Compare with KDE System Monitor | Numbers close to each other |
+| **Menu** | The buttons replace the cards; **Back** returns |
+| CPU and GPU dials | Temperature in the middle, load on the first line below |
+| Menu > **CPU: temp** or **GPU: temp**, then **Back** | That dial shows load instead; choose again to switch back |
+| Menu > **Edge**, four times | Cards fit on all four edges, nothing cut off |
+| Menu > **Size**, three times | Three thicknesses, nothing cut off |
 | Ctrl+Alt+E | Strip hides, then comes back |
-| **Edge** | It moves round all four edges |
-| **Space off**, then maximise a window | The window stops at the strip instead of going under it |
-| **Pinned** | It becomes a normal window you can drag. Press again to re-dock |
-| **Size** | Three thicknesses |
-| **Screen** | Moves to the next monitor (does nothing with one monitor) |
-| **Hide**, then run the command below | It comes back |
-| **Quit**, then start again | It remembers edge and size |
+| Menu > **Space off**, then maximise a window | The window stops at the strip |
+| Menu > **Pinned** | A normal window you can drag; press **Float** to re-dock |
+| Menu > **Hide**, then run the command below | It comes back |
+| Menu > **Quit**, then start again | It remembers edge and size |
 
 ```bash
 cd ~/projects/edgemon && ./scripts/run.sh native --toggle
 ```
 
 If the hotkey does not work, paste me the terminal messages. You can also bind that command yourself in System Settings > Keyboard > Shortcuts.
+
+To print the readings in the terminal without opening the strip:
+
+```bash
+cd ~/projects/edgemon && ./scripts/run.sh native --sensors
+```
 
 ## Measure
 

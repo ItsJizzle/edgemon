@@ -2,10 +2,21 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+/// Length of the ten menu buttons side by side.
+const MENU_ROW: u32 = 10 * 66 + 8;
 /// Thickness presets, in screen points.
 pub const THICKNESS: [u32; 3] = [72, 96, 140];
-/// Length of the strip when it is floating.
-pub const FLOAT_LENGTH: u32 = 620;
+
+/// (width, height) of one sensor card in a strip with `inside` points to spare
+/// across it. A side strip puts the text under the gauge, a top or bottom strip
+/// puts it beside the gauge.
+pub fn card_size(inside: u32, vertical: bool) -> (u32, u32) {
+    if vertical {
+        (inside, inside + 3 * 14)
+    } else {
+        (inside + 72, inside)
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -52,6 +63,31 @@ impl Edge {
     }
 }
 
+/// What a dial shows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Dial {
+    #[default]
+    Temp,
+    Load,
+}
+
+impl Dial {
+    pub fn other(self) -> Self {
+        match self {
+            Self::Temp => Self::Load,
+            Self::Load => Self::Temp,
+        }
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Temp => "temp",
+            Self::Load => "load",
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Config {
@@ -63,6 +99,8 @@ pub struct Config {
     pub reserve: bool,
     /// Monitor name. `None` lets the desktop choose.
     pub monitor: Option<String>,
+    pub cpu_dial: Dial,
+    pub gpu_dial: Dial,
 }
 
 impl Default for Config {
@@ -73,6 +111,8 @@ impl Default for Config {
             pinned: true,
             reserve: false,
             monitor: None,
+            cpu_dial: Dial::default(),
+            gpu_dial: Dial::default(),
         }
     }
 }
@@ -105,10 +145,14 @@ impl Config {
 
     /// (width, height) of the floating window.
     pub fn float_size(&self) -> (u32, u32) {
+        let inside = self.thickness.saturating_sub(8);
+        // Four cards plus room for the Menu button.
         if self.edge.is_vertical() {
-            (self.thickness, FLOAT_LENGTH)
+            let (_, card) = card_size(inside, true);
+            (self.thickness, 4 * (card + 4) + 40)
         } else {
-            (FLOAT_LENGTH, self.thickness)
+            let (card, _) = card_size(inside, false);
+            ((4 * (card + 4) + 80).max(MENU_ROW), self.thickness)
         }
     }
 }

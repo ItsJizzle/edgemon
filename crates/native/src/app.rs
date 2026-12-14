@@ -1,11 +1,12 @@
 use std::sync::Mutex;
 use std::time::Duration;
 
-use edgemon_core::cpu::{self, CpuSource};
+use edgemon_core::config::{card_size, Dial};
+use edgemon_core::sensors::{self, Reading, Sensors};
 use edgemon_core::{Command, Controller, Edge, Effect};
 use futures::channel::mpsc::{unbounded, UnboundedReceiver};
 use futures::{Stream, StreamExt};
-use iced::widget::{button, canvas, column, container, row, text};
+use iced::widget::{button, canvas, container, text, Column, Row};
 use iced::{window, Alignment, Border, Color, Element, Length, Subscription, Task, Theme};
 use iced_exwlshell::actions::IcedXdgWindowSettings;
 use iced_exwlshell::daemon;
@@ -16,7 +17,7 @@ use iced_exwlshell::settings::{ExWlSettings, LayerShellSettings, StartMode};
 use iced_exwlshell::to_layer_message;
 use iced_wayland_subscriber::shell::{self, ShellEvent, ShellReceiver};
 
-use crate::gauge::{Gauge, TEXT};
+use crate::gauge::{Card, TEXT};
 
 const VARIANT: &str = "native";
 const APP_ID: &str = "app.edgemon.Native";
@@ -34,6 +35,7 @@ fn commands() -> impl Stream<Item = Message> {
 #[derive(Debug, Clone)]
 enum Message {
     Tick,
+    Menu,
     Command(Command),
     ScreenAdded(String),
     ScreenRemoved(String),
@@ -42,8 +44,10 @@ enum Message {
 
 struct App {
     controller: Controller,
-    cpu: Box<dyn CpuSource>,
-    load: f32,
+    sensors: Box<dyn Sensors>,
+    reading: Reading,
+    /// The buttons are showing in place of the cards.
+    menu: bool,
     window: Option<window::Id>,
     screens: Vec<String>,
     shell: ShellReceiver,
@@ -91,12 +95,14 @@ impl App {
     fn new(controller: Controller, mock: bool, shell: ShellReceiver) -> (Self, Task<Message>) {
         let mut app = Self {
             controller,
-            cpu: cpu::source(mock),
-            load: 0.0,
+            sensors: sensors::source(mock),
+            reading: Reading::default(),
+            menu: false,
             window: None,
             screens: Vec::new(),
             shell,
         };
+        app.reading = app.sensors.read();
         let task = app.open();
         (app, task)
     }
@@ -159,11 +165,16 @@ impl App {
 
     fn update(&mut self, message: Message) -> Task<Message> {
         match message {
-            Message::Tick => self.load = self.cpu.percent(),
+            Message::Tick => self.reading = self.sensors.read(),
+            Message::Menu => self.menu = !self.menu,
             Message::Command(command) => {
                 return match self.controller.apply(command, &self.screens) {
                     Effect::Nothing => Task::none(),
-                    Effect::Show => self.open(),
+                    Effect::Show => {
+                        // Read now, so the cards do not show old numbers.
+                        self.reading = self.sensors.read();
+                        self.open()
+                    }
                     Effect::Hide => self.close(),
                     Effect::Rebuild => {
                         let close = self.close();
@@ -208,41 +219,45 @@ impl App {
 
     fn view(&self, _window: window::Id) -> Element<'_, Message> {
         let config = &self.controller.config;
-        let side = config.thickness.saturating_sub(8) as f32;
-        let gauge = canvas(Gauge { load: self.load })
-            .width(Length::Fixed(side))
-            .height(Length::Fixed(side));
+        let vertical = config.edge.is_vertical();
+        let inside = config.thickness.saturating_sub(8);
 
-        let labels = [
-            ("Edge", Command::NextEdge),
-            (if config.pinned { "Pinned" } else { "Float" }, Command::TogglePin),
-            (if config.reserve { "Space on" } else { "Space off" }, Command::ToggleReserve),
-            ("Size", Command::NextSize),
-            ("Screen", Command::NextScreen),
-            ("Hide", Command::Hide),
-            ("Quit", Command::Quit),
-        ];
-        let buttons = labels.into_iter().map(|(label, command)| {
-            button(text(label).size(11).center().width(Length::Fill))
-                .width(Length::Fixed(62.0))
-                .padding([4, 2])
-                .style(button_style)
-                .on_press(Message::Command(command))
-                .into()
-        });
-
-        let content: Element<'_, Message> = if config.edge.is_vertical() {
-            column![gauge]
-                .extend(buttons)
-                .spacing(4)
-                .align_x(Alignment::Center)
-                .into()
+        let mut items: Vec<Element<'_, Message>> = Vec::new();
+        if self.menu {
+            let labels = [
+                ("Back", Message::Menu),
+                ("Edge", Message::Command(Command::NextEdge)),
+                (
+                    if config.pinned { "Pinned" } else { "Float" },
+                    Message::Command(Command::TogglePin),
+                ),
+                (
+                    if config.reserve { "Space on" } else { "Space off" },
+                    Message::Command(Command::ToggleReserve),
+                ),
+                ("Size", Message::Command(Command::NextSize)),
+                ("Screen", Message::Command(Command::NextScreen)),
+                (dial_label("CPU", config.cpu_dial), Message::Command(Command::CpuDial)),
+                (dial_label("GPU", config.gpu_dial), Message::Command(Command::GpuDial)),
+                ("Hide", Message::Command(Command::Hide)),
+                ("Quit", Message::Command(Command::Quit)),
+            ];
+            items.extend(labels.into_iter().map(|(label, message)| menu_button(label, message)));
         } else {
-            row![gauge]
-                .extend(buttons)
-                .spacing(4)
-                .align_y(Alignment::Center)
-                .into()
+            let (width, height) = card_size(inside, vertical);
+            items.extend(Card::all(&self.reading, config.cpu_dial, config.gpu_dial).into_iter().map(|card| {
+                canvas(card)
+                    .width(Length::Fixed(width as f32))
+                    .height(Length::Fixed(height as f32))
+                    .into()
+            }));
+            items.push(menu_button("Menu", Message::Menu));
+        }
+
+        let content: Element<'_, Message> = if vertical {
+            Column::with_children(items).spacing(4).align_x(Alignment::Center).into()
+        } else {
+            Row::with_children(items).spacing(4).align_y(Alignment::Center).into()
         };
         container(content)
             .width(Length::Fill)
@@ -251,6 +266,24 @@ impl App {
             .center_x(Length::Fill)
             .into()
     }
+}
+
+fn dial_label(name: &str, dial: Dial) -> &'static str {
+    match (name, dial) {
+        ("CPU", Dial::Temp) => "CPU: temp",
+        ("CPU", Dial::Load) => "CPU: load",
+        (_, Dial::Temp) => "GPU: temp",
+        (_, Dial::Load) => "GPU: load",
+    }
+}
+
+fn menu_button<'a>(label: &'a str, message: Message) -> Element<'a, Message> {
+    button(text(label).size(11).center().width(Length::Fill))
+        .width(Length::Fixed(62.0))
+        .padding([4, 2])
+        .style(button_style)
+        .on_press(message)
+        .into()
 }
 
 fn button_style(_theme: &Theme, status: button::Status) -> button::Style {

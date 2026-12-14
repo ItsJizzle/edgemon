@@ -13,6 +13,9 @@ pub enum Command {
     ToggleReserve,
     NextSize,
     NextScreen,
+    /// Swap what a dial shows, temperature or load.
+    CpuDial,
+    GpuDial,
     Quit,
 }
 
@@ -29,6 +32,8 @@ impl Command {
             "reserve" => Self::ToggleReserve,
             "size" => Self::NextSize,
             "screen" => Self::NextScreen,
+            "cpu-dial" => Self::CpuDial,
+            "gpu-dial" => Self::GpuDial,
             "quit" => Self::Quit,
             _ => return None,
         })
@@ -45,6 +50,8 @@ impl Command {
             Self::ToggleReserve => "reserve".into(),
             Self::NextSize => "size".into(),
             Self::NextScreen => "screen".into(),
+            Self::CpuDial => "cpu-dial".into(),
+            Self::GpuDial => "gpu-dial".into(),
             Self::Quit => "quit".into(),
         }
     }
@@ -71,6 +78,8 @@ mod tests {
             Command::ToggleReserve,
             Command::NextSize,
             Command::NextScreen,
+            Command::CpuDial,
+            Command::GpuDial,
             Command::Quit,
         ];
         for command in all {
