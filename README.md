@@ -133,7 +133,7 @@ Then hide the strip and measure again.
 
 ## On the Mac (early, on the `macos` branch)
 
-So far: a docked strip with every card except music, and all six themes. Needs Rust, installed with rustup.
+So far: a docked strip with all the cards, the music card included, and all six themes. Needs Rust, installed with rustup.
 
 ```bash
 cd ~/projects/edgemon && ./scripts/build.sh
@@ -150,6 +150,8 @@ cd ~/projects/edgemon && ./scripts/run.sh native
 | Three-bar button > **Cards**, click a name or an arrow | The card hides or shows, or moves one place earlier |
 | **Look** > the theme's name | Next theme of six |
 | Click a dial | It steps to the next reading |
+| Play something in Spotify or a browser | Title, artist and a picture on the music card |
+| The three buttons on the music card | Previous, play or pause, next |
 | Control+Option+E | Strip hides, then comes back |
 | Three-bar button > **Window** > **Move edge**, four times | It visits all four edges |
 | **Window** > **Docked** | A normal window you can drag; press **Floating** to dock it again |

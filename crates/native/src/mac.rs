@@ -1,16 +1,18 @@
-//! The macOS window around the strip. Everything but the music card so far.
+//! The macOS window around the strip.
 
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use edgemon_core::config::Card;
+use edgemon_core::mac_media;
+use edgemon_core::media::{self, Control, Playing};
 use edgemon_core::sensors::{self, Reading, Sensors};
 use edgemon_core::{Command, Controller, Effect};
 use futures::channel::mpsc::{unbounded, UnboundedReceiver};
 use futures::{Stream, StreamExt};
 use global_hotkey::hotkey::{Code, HotKey, Modifiers};
 use global_hotkey::{GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState};
-use iced::widget::{container, responsive};
+use iced::widget::{container, image, responsive};
 use iced::{window, Element, Length, Size, Subscription, Task};
 
 use crate::appkit::{self, Place};
@@ -19,20 +21,13 @@ use crate::strip::{self, Action, Menu, Scene};
 
 const VARIANT: &str = "native";
 const APP_ID: &str = "app.edgemon.Native";
-/// Cards the Mac build can fill so far; music comes next. A card with no sensor
-/// behind it (VRAM, or fans on a Mac without them) leaves itself out.
-const OFFERED: [Card; 10] = [
-    Card::Clock,
-    Card::Cpu,
-    Card::Gpu,
-    Card::Ram,
-    Card::Vram,
-    Card::Disk,
-    Card::Network,
-    Card::Fans,
-    Card::Uptime,
-    Card::Processes,
-];
+/// What is playing, on its way from the music thread.
+static PLAYING: Mutex<Option<UnboundedReceiver<Option<Playing>>>> = Mutex::new(None);
+
+fn playing() -> impl Stream<Item = Message> {
+    let receiver = PLAYING.lock().ok().and_then(|mut slot| slot.take());
+    futures::stream::iter(receiver).flatten().map(Message::Playing)
+}
 
 /// Commands from `--toggle` and the hotkey wait here for the UI to pick them up.
 static COMMANDS: Mutex<Option<UnboundedReceiver<Command>>> = Mutex::new(None);
@@ -49,6 +44,8 @@ enum Message {
     Frame,
     Menu(Menu),
     Command(Command),
+    Playing(Option<Playing>),
+    Media(Control),
     /// The window is in place; these are the screens there are.
     Placed(Vec<String>),
     Closed(window::Id),
@@ -59,8 +56,7 @@ impl From<Action> for Message {
         match action {
             Action::Menu(page) => Self::Menu(page),
             Action::Command(command) => Self::Command(command),
-            // There is no music card yet.
-            Action::Media(_) => Self::Frame,
+            Action::Media(control) => Self::Media(control),
         }
     }
 }
@@ -74,6 +70,11 @@ struct App {
     window: Option<window::Id>,
     screens: Vec<String>,
     styles: Vec<Style>,
+    /// `None` with `--mock`, which has no real player behind it.
+    player: Option<mac_media::Remote>,
+    playing: Option<Playing>,
+    /// The playing picture, ready to draw.
+    art: Option<(u64, image::Handle)>,
 }
 
 /// Control + Option + E. The manager has to be kept for the key to stay registered,
@@ -119,8 +120,17 @@ pub fn run() -> iced::Result {
 
     let controller = launch.controller;
     let mock = launch.mock;
+    let player = (!mock).then(|| {
+        let (sender, receiver) = unbounded();
+        if let Ok(mut slot) = PLAYING.lock() {
+            *slot = Some(receiver);
+        }
+        mac_media::spawn(move |playing| {
+            let _ = sender.unbounded_send(playing);
+        })
+    });
     iced::daemon(
-        move || App::new(controller.clone(), mock),
+        move || App::new(controller.clone(), mock, player.clone()),
         App::update,
         App::view,
     )
@@ -134,7 +144,11 @@ pub fn run() -> iced::Result {
 }
 
 impl App {
-    fn new(controller: Controller, mock: bool) -> (Self, Task<Message>) {
+    fn new(
+        controller: Controller,
+        mock: bool,
+        player: Option<mac_media::Remote>,
+    ) -> (Self, Task<Message>) {
         let mut app = Self {
             controller,
             sensors: sensors::source(mock),
@@ -144,7 +158,13 @@ impl App {
             window: None,
             screens: Vec::new(),
             styles: edgemon_core::theme::all().iter().map(Style::new).collect(),
+            player,
+            playing: None,
+            art: None,
         };
+        if mock {
+            app.show_playing(Some(media::mock()));
+        }
         app.reading = app.sensors.read(false);
         let task = app.open();
         (app, task)
@@ -161,14 +181,26 @@ impl App {
 
     /// Processes are only listed while their card is on the strip.
     fn read(&mut self) -> Reading {
-        let processes =
-            self.window.is_some() && self.controller.config.cards.contains(&Card::Processes);
+        let shown = self.window.is_some();
+        let processes = shown && self.controller.config.cards.contains(&Card::Processes);
+        if shown && self.controller.config.cards.contains(&Card::Media) {
+            if let Some(player) = &self.player {
+                // The answer comes back later as `Message::Playing`.
+                player.refresh();
+            }
+        }
         self.sensors.read(processes)
+    }
+
+    fn show_playing(&mut self, playing: Option<Playing>) {
+        strip::ready_art(&mut self.art, playing.as_ref());
+        self.playing = playing;
     }
 
     fn open(&mut self) -> Task<Message> {
         let config = &self.controller.config;
-        let floating = strip::float_size(config, &OFFERED, &self.reading, None);
+        let floating =
+            strip::float_size(config, &Card::ALL, &self.reading, self.playing.as_ref());
         let place = Place {
             edge: config.edge,
             thickness: config.thickness,
@@ -210,6 +242,17 @@ impl App {
                 self.menu_opened = Instant::now();
             }
             Message::Placed(screens) => self.screens = screens,
+            Message::Playing(playing) => self.show_playing(playing),
+            Message::Media(control) => match &self.player {
+                Some(player) => player.control(control),
+                // With made-up music, only play and pause do anything.
+                None if control == Control::PlayPause => {
+                    if let Some(playing) = &mut self.playing {
+                        playing.playing = !playing.playing;
+                    }
+                }
+                None => {}
+            },
             Message::Command(Command::Dial(card)) => {
                 strip::step_dial(&mut self.controller, card, &self.reading);
             }
@@ -245,6 +288,7 @@ impl App {
     fn subscription(&self) -> Subscription<Message> {
         let mut all = vec![
             Subscription::run(commands),
+            Subscription::run(playing),
             window::close_events().map(Message::Closed),
         ];
         // Only while the menu is arriving, so an idle strip costs nothing.
@@ -272,12 +316,12 @@ impl App {
             config: &self.controller.config,
             look: self.look(),
             reading: &self.reading,
-            playing: None,
-            art: None,
+            playing: self.playing.as_ref(),
+            art: self.art.as_ref().map(|(_, handle)| handle),
             menu: self.menu,
             menu_opened: self.menu_opened,
             fans: None,
-            offered: &OFFERED,
+            offered: &Card::ALL,
             can_reserve: false,
         }
     }

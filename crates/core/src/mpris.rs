@@ -4,15 +4,13 @@
 use std::collections::hash_map::DefaultHasher;
 use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
-use std::io::{Error, ErrorKind};
 use std::sync::mpsc::{channel, Sender};
-use std::sync::Arc;
 use std::time::Duration;
 
 use zbus::{OwnedVariant, Variant};
 use zbus::Connection;
 
-use crate::media::{choose, Art, Control, Playing};
+use crate::media::{choose, decode_art, Art, Control, Playing};
 
 const PREFIX: &str = "org.mpris.MediaPlayer2.";
 const PATH: &str = "/org/mpris/MediaPlayer2";
@@ -25,8 +23,6 @@ const MAX_ART_BYTES: u64 = 8 << 20;
 /// Spotify gives its cover art as a web link. This is the only address EdgeMon
 /// ever connects to.
 const SPOTIFY_ART: &str = "https://i.scdn.co/image/";
-/// Longest side of the picture kept in memory.
-const ART_SIDE: u32 = 256;
 
 enum Request {
     Refresh,
@@ -173,8 +169,8 @@ impl Players {
         let id = hasher.finish();
         if self.art.as_ref().is_none_or(|(asked, _)| *asked != id) {
             let art = match &file {
-                Some(path) => std::fs::read(path).ok().and_then(|bytes| decode(bytes, id).ok()),
-                None => download(url).and_then(|bytes| decode(bytes, id).ok()),
+                Some(path) => std::fs::read(path).ok().and_then(|bytes| decode_art(bytes, id)),
+                None => download(url).and_then(|bytes| decode_art(bytes, id)),
             };
             self.art = Some((id, art));
         }
@@ -208,21 +204,6 @@ fn download(url: &str) -> Option<Vec<u8>> {
         .into();
     let mut response = agent.get(url).call().ok()?;
     response.body_mut().with_config().limit(MAX_ART_BYTES).read_to_vec().ok()
-}
-
-fn decode(bytes: Vec<u8>, id: u64) -> std::io::Result<Art> {
-    let mut reader = image::ImageReader::new(std::io::Cursor::new(bytes)).with_guessed_format()?;
-    let mut limits = image::Limits::default();
-    limits.max_image_width = Some(3000);
-    limits.max_image_height = Some(3000);
-    reader.limits(limits);
-    let picture = reader
-        .decode()
-        .map_err(|error| Error::new(ErrorKind::InvalidData, error))?
-        .thumbnail(ART_SIDE, ART_SIDE)
-        .into_rgba8();
-    let (width, height) = picture.dimensions();
-    Ok(Art { id, width, height, pixels: Arc::new(picture.into_raw()) })
 }
 
 /// The path in a `file://` link, with `%20` and friends turned back.

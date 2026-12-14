@@ -34,8 +34,7 @@ pub enum Menu {
 pub enum Action {
     Menu(Menu),
     Command(Command),
-    /// The Mac build has no music card yet, so nothing reads this there.
-    Media(#[cfg_attr(target_os = "macos", allow(dead_code))] Control),
+    Media(Control),
 }
 
 /// Everything needed to draw the strip.
@@ -208,6 +207,17 @@ pub fn menu_moving(scene: &Scene) -> bool {
     }
     let items = menu_items(scene, scene.config.edge.is_vertical()).len();
     scene.menu_opened.elapsed().as_secs_f32() * 1000.0 < controls::arrival(items) + 50.0
+}
+
+/// Make the cover picture ready once, not on every redraw.
+pub fn ready_art(ready: &mut Option<(u64, image::Handle)>, playing: Option<&Playing>) {
+    let art = playing.and_then(|p| p.art.as_ref());
+    if art.map(|a| a.id) != ready.as_ref().map(|(id, _)| *id) {
+        *ready = art.map(|a| {
+            let pixels = a.pixels.to_vec();
+            (a.id, image::Handle::from_rgba(a.width, a.height, pixels))
+        });
+    }
 }
 
 /// Move a card's dial to the next reading this computer has.

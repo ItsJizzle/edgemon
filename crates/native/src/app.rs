@@ -314,15 +314,8 @@ impl App {
         }
     }
 
-    /// Make the picture ready once, not on every redraw.
     fn show_playing(&mut self, playing: Option<Playing>) {
-        let art = playing.as_ref().and_then(|p| p.art.as_ref());
-        if art.map(|a| a.id) != self.art.as_ref().map(|(id, _)| *id) {
-            self.art = art.map(|a| {
-                let pixels = a.pixels.to_vec();
-                (a.id, image::Handle::from_rgba(a.width, a.height, pixels))
-            });
-        }
+        strip::ready_art(&mut self.art, playing.as_ref());
         self.playing = playing;
     }
 

@@ -1,5 +1,6 @@
 //! What a music or video player says it is playing. Linux reads this over MPRIS
-//! (`mpris.rs`); Windows and macOS get their own readers.
+//! (`mpris.rs`) and macOS through MediaRemote (`mac_media.rs`); Windows gets its
+//! own reader later.
 
 use std::sync::Arc;
 
@@ -45,6 +46,23 @@ pub struct Playing {
     pub can_play_pause: bool,
     pub can_next: bool,
     pub art: Option<Art>,
+}
+
+/// Longest side of the picture kept in memory.
+const ART_SIDE: u32 = 256;
+
+/// A player's picture file, shrunk and ready to draw. `None` if it cannot be read
+/// or claims to be enormous.
+pub fn decode_art(bytes: Vec<u8>, id: u64) -> Option<Art> {
+    let mut reader =
+        image::ImageReader::new(std::io::Cursor::new(bytes)).with_guessed_format().ok()?;
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(3000);
+    limits.max_image_height = Some(3000);
+    reader.limits(limits);
+    let picture = reader.decode().ok()?.thumbnail(ART_SIDE, ART_SIDE).into_rgba8();
+    let (width, height) = picture.dimensions();
+    Some(Art { id, width, height, pixels: Arc::new(picture.into_raw()) })
 }
 
 /// Which of several players to show: one that is playing, and the one already on

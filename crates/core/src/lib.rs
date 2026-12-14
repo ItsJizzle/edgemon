@@ -16,6 +16,8 @@ pub mod mpris;
 mod linux;
 #[cfg(target_os = "macos")]
 mod mac;
+#[cfg(target_os = "macos")]
+pub mod mac_media;
 pub mod sensors;
 pub mod theme;
 
@@ -118,6 +120,8 @@ fn print_sensors() {
     println!("{:#?}", source.read(true));
     #[cfg(target_os = "linux")]
     println!("Playing: {:#?}", mpris::read_once());
+    #[cfg(target_os = "macos")]
+    println!("Playing: {:#?}", mac_media::read_once());
 }
 
 /// Start listening for `--toggle` and friends, and for the global hotkey.
