@@ -210,7 +210,13 @@ cd ~/projects/edgemon && ./scripts/package-mac.sh --app && open target/package/m
 | Control+Option+E | The strip leaves and windows it had moved go back; press again and they make room |
 | Press **Windows: beside** | Back to **under**; windows stay where you put them |
 
-The app is not signed with a paid Apple account, so macOS forgets the permission when EdgeMon is rebuilt or updated. If the switch is on in System Settings but the button says no access, remove EdgeMon there with **−** and add it again.
+macOS only keeps the permission across rebuilds if EdgeMon is signed with the same certificate each time. Make one of your own, once:
+
+```bash
+cd ~/projects/edgemon && ./scripts/signing-cert-mac.sh
+```
+
+Each build then asks for your Mac password to use it: click **Allow**, not **Always Allow**. If the switch is on in System Settings but the button says no access, remove EdgeMon there with **−** and add it again.
 
 Full screen windows are left alone. Some apps will not go narrower than a certain width, and stay partly under.
 
