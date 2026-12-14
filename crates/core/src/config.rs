@@ -51,6 +51,27 @@ impl Edge {
     }
 }
 
+/// A screen's place on the desktop: left, top, width, height, y downwards.
+pub type Area = [f32; 4];
+
+impl Edge {
+    /// Whether `other` sits right beyond this side of `own`, so that a strip
+    /// sliding off that side would turn up on it.
+    pub fn leads_to(self, own: Area, other: Area) -> bool {
+        let [x, y, width, height] = own;
+        let [left, top, wide, tall] = other;
+        let near = |a: f32, b: f32| (a - b).abs() < 2.0;
+        let beside = top < y + height && top + tall > y;
+        let above_or_below = left < x + width && left + wide > x;
+        match self {
+            Edge::Left => beside && near(left + wide, x),
+            Edge::Right => beside && near(left, x + width),
+            Edge::Top => above_or_below && near(top + tall, y),
+            Edge::Bottom => above_or_below && near(top, y + height),
+        }
+    }
+}
+
 /// A card that can be put on the strip.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -256,4 +277,24 @@ impl Config {
         std::fs::write(path, serde_json::to_string_pretty(self)?)
     }
 
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn knows_which_sides_lead_to_another_screen() {
+        let own = [0.0, 0.0, 1920.0, 1080.0];
+        let right = [1920.0, 200.0, 2560.0, 1440.0];
+        let below = [-500.0, 1080.0, 1920.0, 1080.0];
+        assert!(Edge::Right.leads_to(own, right));
+        assert!(Edge::Bottom.leads_to(own, below));
+        for edge in [Edge::Left, Edge::Top, Edge::Bottom] {
+            assert!(!edge.leads_to(own, right), "{edge:?}");
+        }
+        // Touching at a corner only, or not at all, leads nowhere.
+        assert!(!Edge::Right.leads_to(own, [1920.0, 1080.0, 800.0, 600.0]));
+        assert!(!Edge::Right.leads_to(own, [2000.0, 0.0, 800.0, 600.0]));
+    }
 }

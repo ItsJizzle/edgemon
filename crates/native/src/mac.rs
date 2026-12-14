@@ -1,5 +1,6 @@
 //! The macOS window around the strip.
 
+use std::cell::Cell;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
@@ -54,6 +55,10 @@ enum Message {
     Picked(bool, Option<Rgb>),
     /// The window is in place; these are the screens there are.
     Placed(Vec<String>),
+    /// The new window has had time to draw: slide it on.
+    Appear,
+    /// The strip has finished sliding off; the number says for which hide.
+    Gone(u64),
     Closed(window::Id),
 }
 
@@ -78,6 +83,12 @@ struct App {
     menu: Menu,
     menu_opened: Instant,
     window: Option<window::Id>,
+    /// The window is open but still see-through, waiting to slide on.
+    unseen: bool,
+    /// It is in place, so it can be moved.
+    placed: bool,
+    /// Counts slides, so a hide that was overtaken does not close the window.
+    slides: u64,
     screens: Vec<String>,
     styles: Vec<Style>,
     /// `None` with `--mock`, which has no real player behind it.
@@ -168,6 +179,9 @@ impl App {
             menu: Menu::Closed,
             menu_opened: Instant::now(),
             window: None,
+            unseen: false,
+            placed: false,
+            slides: 0,
             screens: Vec::new(),
             styles: Vec::new(),
             player,
@@ -180,7 +194,7 @@ impl App {
         }
         app.reading = app.sensors.read(false);
         app.history.push(Instant::now(), &app.reading);
-        let task = app.open();
+        let task = app.open(true);
         (app, task)
     }
 
@@ -218,23 +232,35 @@ impl App {
         self.playing = playing;
     }
 
-    fn open(&mut self) -> Task<Message> {
+    /// Where the window goes with the settings as they are.
+    fn place(&self) -> Place {
         let config = &self.controller.config;
         let floating =
             strip::float_size(config, &Card::ALL, &self.reading, self.playing.as_ref());
-        let place = Place {
+        Place {
             edge: config.edge,
             thickness: config.thickness,
             docked: config.pinned,
             screen: config.monitor.clone(),
             floating,
-        };
+        }
+    }
+
+    /// Open the window: `sliding` on from its edge, or simply there.
+    fn open(&mut self, sliding: bool) -> Task<Message> {
+        let place = self.place();
+        let floating = place.floating;
+        self.unseen = sliding;
+        self.placed = false;
+        let config = &self.controller.config;
         // Floating is an ordinary window with a title bar to drag it by.
         let (id, opened) = window::open(window::Settings {
             size: Size::new(floating.0 as f32, floating.1 as f32),
             decorations: !config.pinned,
             resizable: false,
             level: if config.pinned { window::Level::AlwaysOnTop } else { window::Level::Normal },
+            // `appkit::place` shows it, once it is where it belongs.
+            visible: false,
             ..Default::default()
         });
         self.window = Some(id);
@@ -242,7 +268,7 @@ impl App {
             let place = place.clone();
             window::run(id, move |window| {
                 appkit::hide_from_dock();
-                appkit::place(window, &place)
+                appkit::place(window, &place, sliding)
             })
             .map(Message::Placed)
         })
@@ -268,6 +294,34 @@ impl App {
         })
     }
 
+    /// Slide the window on, or off. Off ends with `Message::Gone`.
+    fn slide(&mut self, coming: bool) -> Task<Message> {
+        let Some(id) = self.window else {
+            return Task::none();
+        };
+        self.slides += 1;
+        let (number, place) = (self.slides, self.place());
+        window::run(id, move |window| {
+            let (sender, receiver) = oneshot::channel();
+            let sender = Cell::new(Some(sender));
+            appkit::slide(window, &place, coming, move || {
+                if let Some(sender) = sender.take() {
+                    let _ = sender.send(());
+                }
+            });
+            receiver
+        })
+        .then(move |receiver| {
+            Task::perform(receiver, move |_| {
+                if coming {
+                    Message::Frame
+                } else {
+                    Message::Gone(number)
+                }
+            })
+        })
+    }
+
     fn close(&mut self) -> Task<Message> {
         match self.window.take() {
             Some(id) => window::close(id),
@@ -282,7 +336,20 @@ impl App {
                 self.menu = page;
                 self.menu_opened = Instant::now();
             }
-            Message::Placed(screens) => self.screens = screens,
+            Message::Placed(screens) => {
+                self.screens = screens;
+                self.placed = true;
+            }
+            Message::Appear if self.unseen => {
+                self.unseen = false;
+                return self.slide(true);
+            }
+            Message::Appear => {}
+            // Unless it has been asked back since.
+            Message::Gone(number) if number == self.slides && !self.controller.visible => {
+                return self.close();
+            }
+            Message::Gone(_) => {}
             Message::Playing(playing) => self.show_playing(playing),
             Message::Media(control) => match &self.player {
                 Some(player) => player.control(control),
@@ -310,16 +377,23 @@ impl App {
                 return match self.controller.apply(command, &self.screens) {
                     Effect::Nothing => Task::none(),
                     Effect::Show => {
+                        // A window still sliding off turns round; else a new one.
+                        let task = match self.window {
+                            Some(_) if !self.unseen => self.slide(true),
+                            Some(_) => Task::none(),
+                            None => self.open(true),
+                        };
                         // Read now, so the cards do not show old numbers.
-                        let task = self.open();
                         self.refresh();
                         task
                     }
-                    Effect::Hide => self.close(),
+                    // Not seen yet, so there is nothing to slide off.
+                    Effect::Hide if self.unseen => self.close(),
+                    Effect::Hide => self.slide(false),
                     Effect::Pick(second) => self.pick(second),
                     Effect::Rebuild => {
                         let close = self.close();
-                        Task::batch([close, self.open()])
+                        Task::batch([close, self.open(false)])
                     }
                     Effect::Quit => std::process::exit(0),
                 };
@@ -345,6 +419,10 @@ impl App {
             all.push(iced::time::every(Duration::from_millis(16)).map(|_| Message::Frame));
         } else if self.window.is_some() && strip::graph_moving(&self.scene()) {
             all.push(iced::time::every(self.graph_frame).map(|_| Message::Frame));
+        }
+        // A moment for the new window to draw before it is seen.
+        if self.unseen && self.placed {
+            all.push(iced::time::every(Duration::from_millis(30)).map(|_| Message::Appear));
         }
         // Hidden means no timer, so no readings and no redraws.
         if self.window.is_some() {

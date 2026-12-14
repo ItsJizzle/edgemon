@@ -2,6 +2,7 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use edgemon_core::history::History;
+use edgemon_core::config::Area;
 use edgemon_core::config::{Card, Dial};
 use edgemon_core::coolercontrol::{self, FanState};
 use edgemon_core::media::{self, Control, Playing};
@@ -18,14 +19,15 @@ use iced::{window, Color, Element, Length, Subscription, Task};
 use iced_exwlshell::actions::IcedXdgWindowSettings;
 use iced_exwlshell::daemon;
 use iced_exwlshell::reexport::{
-    Anchor, KeyboardInteractivity, Layer, LayerSize, NewLayerShellSettings, OutputOption, PixelSize,
+    Anchor, KeyboardInteractivity, Layer, LayerSize, Margin, NewLayerShellSettings, OutputOption,
+    PixelSize,
 };
 use iced_exwlshell::settings::{ExWlSettings, LayerShellSettings, StartMode};
 use iced_exwlshell::to_layer_message;
 use iced_wayland_subscriber::shell::{self, ShellEvent, ShellReceiver};
 
 use crate::cards::Style;
-use crate::strip::{self, Action, Menu, Scene};
+use crate::strip::{self, Action, Menu, Scene, Slide};
 
 const VARIANT: &str = "native";
 const APP_ID: &str = "app.edgemon.Native";
@@ -69,9 +71,14 @@ enum Message {
     /// The colour picker answered; `true` is the second colour.
     Picked(bool, Option<Rgb>),
     Fans(FanState),
-    ScreenAdded(String),
     ScreenRemoved(String),
     Closed(window::Id),
+    /// Another step of the strip sliding on or off.
+    Slide,
+    /// A monitor's name and where it is on the desktop, when that is known.
+    Screen(String, Option<Area>),
+    /// The monitor a window is on.
+    OnScreen(window::Id, String),
 }
 
 impl From<Action> for Message {
@@ -94,6 +101,12 @@ struct App {
     graph_frame: Duration,
     menu: Menu,
     window: Option<window::Id>,
+    slide: Option<Slide>,
+    /// The share of the strip that is off the screen just now.
+    tucked: f32,
+    /// Where each monitor is, and which one the strip was last on.
+    areas: Vec<(String, Area)>,
+    output: Option<String>,
     screens: Vec<String>,
     shell: ShellReceiver,
     styles: Vec<Style>,
@@ -185,6 +198,10 @@ impl App {
             graph_frame: crate::graph::CALM,
             menu: Menu::Closed,
             window: None,
+            slide: None,
+            tucked: 0.0,
+            areas: Vec::new(),
+            output: None,
             screens: Vec::new(),
             shell,
             styles: Vec::new(),
@@ -202,7 +219,7 @@ impl App {
             app.show_playing(Some(media::mock()));
         }
         app.refresh();
-        let task = app.open();
+        let task = app.open(true);
         if let Some(player) = &app.player {
             player.refresh();
         }
@@ -229,8 +246,96 @@ impl App {
         color
     }
 
-    /// Docked: a layer-shell surface. Floating: an ordinary window.
-    fn open(&mut self) -> Task<Message> {
+    /// Sliding off the strip's side would put it on another monitor. With no
+    /// word yet of where the monitors are, assume it would.
+    fn onto_another(&self) -> bool {
+        let edge = self.controller.config.edge;
+        let own = self.controller.config.monitor.as_ref().or(self.output.as_ref());
+        self.areas.is_empty()
+            || self
+                .areas
+                .iter()
+                .filter(|(name, _)| own.is_none_or(|own| own == name))
+                .any(|(name, area)| {
+                    self.areas
+                        .iter()
+                        .any(|(other, there)| other != name && edge.leads_to(*area, *there))
+                })
+    }
+
+    /// The margin that leaves `share` of a docked strip off its edge.
+    fn margin(&self, share: f32) -> Margin {
+        let away = -(share * self.controller.config.thickness as f32).round() as i32;
+        let mut margin = Margin::default();
+        match self.controller.config.edge {
+            Edge::Left => margin.left = away,
+            Edge::Right => margin.right = away,
+            Edge::Top => margin.top = away,
+            Edge::Bottom => margin.bottom = away,
+        }
+        margin
+    }
+
+    /// The room a docked strip asks other windows to leave it.
+    fn zone(&self) -> i32 {
+        let config = &self.controller.config;
+        if config.reserve {
+            config.thickness as i32
+        } else {
+            0
+        }
+    }
+
+    /// Start moving from wherever the strip is now.
+    fn start_slide(&mut self, to: f32, delay: Duration) {
+        self.slide = Some(Slide { from: self.tucked, to, began: Instant::now() + delay });
+    }
+
+    /// Move the strip along. At the end of leaving, the window goes.
+    fn step_slide(&mut self) -> Task<Message> {
+        let (Some(slide), Some(id)) = (self.slide, self.window) else {
+            self.slide = None;
+            return Task::none();
+        };
+        let (share, arrived) = slide.at(Instant::now());
+        self.tucked = share;
+        let moved = Task::done(Message::MarginChange { id, margin: self.margin(share) });
+        if !arrived {
+            return moved;
+        }
+        self.slide = None;
+        if slide.leaving() {
+            return self.close();
+        }
+        // Room was not asked for on the way in: windows move once, at the end.
+        let zone_size = self.zone();
+        Task::batch([moved, Task::done(Message::ExclusiveZoneChange { id, zone_size })])
+    }
+
+    /// Slide a docked strip off and then close it; anything else just closes.
+    fn leave(&mut self) -> Task<Message> {
+        let Some(id) = self.window else {
+            return Task::none();
+        };
+        if !self.controller.config.pinned || self.onto_another() {
+            return self.close();
+        }
+        self.start_slide(1.0, Duration::ZERO);
+        Task::done(Message::ExclusiveZoneChange { id, zone_size: 0 })
+    }
+
+    /// Docked: a layer-shell surface. Floating: an ordinary window. A docked
+    /// one comes `sliding` on from its edge when it can.
+    fn open(&mut self, sliding: bool) -> Task<Message> {
+        let sliding = sliding && self.controller.config.pinned && !self.onto_another();
+        self.tucked = if sliding { 1.0 } else { 0.0 };
+        self.slide = None;
+        if sliding {
+            // A moment for the surface to be made and drawn first.
+            self.start_slide(0.0, Duration::from_millis(40));
+        }
+        let margin = sliding.then(|| self.margin(1.0));
+        let zone = if sliding { 0 } else { self.zone() };
         let config = &self.controller.config;
         let thickness = config.thickness;
         let (id, task) = if config.pinned {
@@ -257,7 +362,8 @@ impl App {
                 size,
                 layer: Layer::Top,
                 // 0 still keeps clear of KDE's own panels; -1 would ignore them.
-                exclusive_zone: Some(if config.reserve { thickness as i32 } else { 0 }),
+                exclusive_zone: Some(zone),
+                margin,
                 keyboard_interactivity: KeyboardInteractivity::None,
                 output_option: config
                     .monitor
@@ -350,6 +456,7 @@ impl App {
     }
 
     fn close(&mut self) -> Task<Message> {
+        self.slide = None;
         match self.window.take() {
             Some(id) => window::close(id),
             None => Task::none(),
@@ -357,8 +464,12 @@ impl App {
     }
 
     fn update(&mut self, message: Message) -> Task<Message> {
-        self.repaint = !self.repaint;
+        // Moving the surface draws nothing new.
+        if !matches!(message, Message::Slide) {
+            self.repaint = !self.repaint;
+        }
         match message {
+            Message::Slide => return self.step_slide(),
             Message::Tick => {
                 self.refresh();
                 self.report_to_fans();
@@ -411,28 +522,42 @@ impl App {
                     Effect::Show => {
                         // Read now, so the cards do not show old numbers.
                         self.refresh();
-                        let task = self.open();
+                        // A strip still sliding off turns round.
+                        let task = if self.window.is_some() {
+                            self.start_slide(0.0, Duration::ZERO);
+                            Task::none()
+                        } else {
+                            self.open(true)
+                        };
                         if let Some(player) = &self.player {
                             player.refresh();
                         }
                         task
                     }
-                    Effect::Hide => self.close(),
+                    Effect::Hide => self.leave(),
                     Effect::Pick(second) => self.pick(second),
                     Effect::Rebuild => {
                         let close = self.close();
-                        Task::batch([close, self.open()])
+                        Task::batch([close, self.open(false)])
                     }
                     Effect::Quit => std::process::exit(0),
                 };
             }
-            Message::ScreenAdded(name) => {
+            Message::Screen(name, area) => {
+                self.areas.retain(|(other, _)| *other != name);
+                if let Some(area) = area {
+                    self.areas.push((name.clone(), area));
+                }
                 if !self.screens.contains(&name) {
                     println!("edgemon: monitor {name}");
                     self.screens.push(name);
                 }
             }
-            Message::ScreenRemoved(name) => self.screens.retain(|screen| *screen != name),
+            Message::ScreenRemoved(name) => {
+                self.screens.retain(|screen| *screen != name);
+                self.areas.retain(|(other, _)| *other != name);
+            }
+            Message::OnScreen(id, name) if self.window == Some(id) => self.output = Some(name),
             // Closed by the user or the desktop, not by us: treat it as hidden.
             Message::Closed(id) if self.window == Some(id) => {
                 self.window = None;
@@ -450,11 +575,22 @@ impl App {
             Subscription::run(fans),
             window::close_events().map(Message::Closed),
             self.shell.listen().filter_map(|event| match event {
-                ShellEvent::OutputAdded(output) => output.info.name.map(Message::ScreenAdded),
+                ShellEvent::OutputAdded(output) | ShellEvent::OutputUpdated(output) => {
+                    let area = output.info.logical_position.zip(output.info.logical_size);
+                    let area = area.map(|((x, y), (w, h))| [x, y, w, h].map(|n| n as f32));
+                    output.info.name.map(|name| Message::Screen(name, area))
+                }
+                ShellEvent::WindowOutputChanged { window, output } => output
+                    .and_then(|output| output.info.name.clone())
+                    .map(|name| Message::OnScreen(window, name)),
                 ShellEvent::OutputRemoved(output) => output.info.name.map(Message::ScreenRemoved),
                 _ => None,
             }),
         ];
+        // Only while the strip is on the move.
+        if self.slide.is_some() {
+            all.push(iced::time::every(Duration::from_millis(8)).map(|_| Message::Slide));
+        }
         // Only while the menu is arriving, so an idle strip costs nothing.
         if self.window.is_some() && strip::menu_moving(&self.scene()) {
             all.push(iced::time::every(Duration::from_millis(16)).map(|_| Message::Frame));

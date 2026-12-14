@@ -2,15 +2,21 @@
 //! edge, keeping it on every desktop, and staying out of the Dock.
 
 use std::cell::Cell;
+use std::ptr::NonNull;
 
 use block2::RcBlock;
+use edgemon_core::config::Area;
 use edgemon_core::theme::Rgb;
 use edgemon_core::Edge;
+use objc2::rc::Retained;
 use objc2::MainThreadMarker;
 use objc2_app_kit::{
-    NSApplication, NSApplicationActivationPolicy, NSColor, NSColorSampler, NSColorSpace, NSScreen, NSView, NSWindowCollectionBehavior,
+    NSAnimatablePropertyContainer, NSAnimationContext, NSApplication,
+    NSApplicationActivationPolicy, NSColor, NSColorSampler, NSColorSpace, NSScreen, NSView,
+    NSWindow, NSWindowAnimationBehavior, NSWindowCollectionBehavior,
 };
 use objc2_foundation::{NSPoint, NSRect, NSSize};
+use objc2_quartz_core::CAMediaTimingFunction;
 use raw_window_handle::RawWindowHandle;
 
 /// Where the window goes.
@@ -70,8 +76,32 @@ fn frame(area: NSRect, place: &Place) -> NSRect {
     NSRect::new(NSPoint::new(x, y), NSSize::new(width, height))
 }
 
+/// The AppKit window behind an iced one. Main thread only.
+fn ns_window(window: &dyn iced::window::Window) -> Option<Retained<NSWindow>> {
+    let Ok(RawWindowHandle::AppKit(handle)) = window.window_handle().map(|h| h.as_raw()) else {
+        return None;
+    };
+    // SAFETY: winit hands out its own NSView, alive as long as the window is,
+    // and callers are on the main thread.
+    let view: &NSView = unsafe { handle.ns_view.cast().as_ref() };
+    view.window()
+}
+
+/// The screen asked for, or the one in use.
+fn chosen(mtm: MainThreadMarker, place: &Place) -> Option<Retained<NSScreen>> {
+    let screens = NSScreen::screens(mtm).to_vec();
+    let names = names(&screens);
+    place
+        .screen
+        .as_ref()
+        .and_then(|wanted| names.iter().position(|name| name == wanted))
+        .map(|at| screens[at].clone())
+        .or_else(|| NSScreen::mainScreen(mtm))
+}
+
 /// Move the window into place. Returns the names of the screens there are.
-pub fn place(window: &dyn iced::window::Window, place: &Place) -> Vec<String> {
+/// An `unseen` window is left see-through, to be brought on by `slide`.
+pub fn place(window: &dyn iced::window::Window, place: &Place, unseen: bool) -> Vec<String> {
     let Some(mtm) = MainThreadMarker::new() else {
         eprintln!("edgemon: the window can only be placed from the main thread");
         return Vec::new();
@@ -79,23 +109,10 @@ pub fn place(window: &dyn iced::window::Window, place: &Place) -> Vec<String> {
     let screens = NSScreen::screens(mtm).to_vec();
     let names = names(&screens);
 
-    let Ok(RawWindowHandle::AppKit(handle)) = window.window_handle().map(|h| h.as_raw()) else {
+    let Some(ns_window) = ns_window(window) else {
         return names;
     };
-    // SAFETY: winit hands out its own NSView, alive as long as the window is,
-    // and this runs on the main thread.
-    let view: &NSView = unsafe { handle.ns_view.cast().as_ref() };
-    let Some(ns_window) = view.window() else {
-        return names;
-    };
-
-    let chosen = place
-        .screen
-        .as_ref()
-        .and_then(|wanted| names.iter().position(|name| name == wanted))
-        .map(|at| screens[at].clone())
-        .or_else(|| NSScreen::mainScreen(mtm));
-    let Some(screen) = chosen else {
+    let Some(screen) = chosen(mtm, place) else {
         return names;
     };
 
@@ -107,6 +124,8 @@ pub fn place(window: &dyn iced::window::Window, place: &Place) -> Vec<String> {
         );
         ns_window.setMovable(false);
         ns_window.setHasShadow(false);
+        // macOS has its own shrink and fade for closing windows; `slide` is enough.
+        ns_window.setAnimationBehavior(NSWindowAnimationBehavior::None);
     }
     let mut rect = frame(screen.visibleFrame(), place);
     if !place.docked {
@@ -115,8 +134,89 @@ pub fn place(window: &dyn iced::window::Window, place: &Place) -> Vec<String> {
     }
     ns_window.setColorSpace(Some(&NSColorSpace::deviceRGBColorSpace()));
     ns_window.setFrame_display(rect, true);
+    ns_window.setAlphaValue(if unseen { 0.0 } else { 1.0 });
     ns_window.orderFrontRegardless();
     names
+}
+
+/// Seconds to come on, and to leave: leaving is quicker.
+const COME: f64 = 0.24;
+const LEAVE: f64 = 0.17;
+/// How far the strip moves when it cannot slide right off the screen.
+const NUDGE: f64 = 28.0;
+
+/// An AppKit rectangle with y downwards, for comparing screens.
+fn area(rect: NSRect) -> Area {
+    let top = -(rect.origin.y + rect.size.height);
+    [rect.origin.x, top, rect.size.width, rect.size.height].map(|n| n as f32)
+}
+
+/// Slide a docked strip on from its edge, or off it; a floating window fades.
+/// If another screen lies beyond that edge, the strip would slide onto it, so
+/// it only moves a little and fades. Starting part way through a slide carries
+/// on from where the window is. `done` is called when it has finished.
+pub fn slide(
+    window: &dyn iced::window::Window,
+    place: &Place,
+    coming: bool,
+    done: impl Fn() + 'static,
+) {
+    let found = MainThreadMarker::new().and_then(|mtm| {
+        Some((ns_window(window)?, chosen(mtm, place)?, NSScreen::screens(mtm).to_vec()))
+    });
+    let Some((ns_window, screen, screens)) = found else {
+        return done();
+    };
+
+    let own = area(screen.frame());
+    let onto_another = screens
+        .iter()
+        .any(|other| place.edge.leads_to(own, area(other.frame())));
+    let fades = !place.docked || onto_another;
+    let far = if !place.docked {
+        0.0
+    } else if onto_another {
+        NUDGE
+    } else {
+        f64::from(place.thickness)
+    };
+    let there = ns_window.frame();
+    let home = if place.docked { frame(screen.visibleFrame(), place) } else { there };
+    let (dx, dy) = match place.edge {
+        Edge::Left => (-far, 0.0),
+        Edge::Right => (far, 0.0),
+        Edge::Top => (0.0, far),
+        Edge::Bottom => (0.0, -far),
+    };
+    let away = NSRect::new(NSPoint::new(home.origin.x + dx, home.origin.y + dy), home.size);
+
+    // A window not yet seen starts from off the edge.
+    if coming && ns_window.alphaValue() == 0.0 {
+        ns_window.setFrame_display(away, false);
+        ns_window.setAlphaValue(if fades { 0.0 } else { 1.0 });
+    }
+    let target = if coming { home } else { away };
+    let alpha = if coming || !fades { 1.0 } else { 0.0 };
+    // Quick to start and soft to land coming on; the reverse going.
+    let (time, curve) = if coming {
+        (COME, [0.16, 1.0, 0.3, 1.0])
+    } else {
+        (LEAVE, [0.5, 0.0, 0.85, 0.4])
+    };
+
+    let changes = RcBlock::new(move |context: NonNull<NSAnimationContext>| {
+        // SAFETY: AppKit passes the context that is current for this block.
+        let context = unsafe { context.as_ref() };
+        context.setDuration(time);
+        let [a, b, c, d] = curve;
+        let timing = CAMediaTimingFunction::functionWithControlPoints(a, b, c, d);
+        context.setTimingFunction(Some(&timing));
+        let animated = ns_window.animator();
+        animated.setFrame_display(target, true);
+        animated.setAlphaValue(alpha);
+    });
+    let finished = RcBlock::new(done);
+    NSAnimationContext::runAnimationGroup_completionHandler(&changes, Some(&finished));
 }
 
 /// Show the system's colour loupe. `done` gets the colour clicked, or `None`

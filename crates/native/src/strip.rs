@@ -329,6 +329,33 @@ pub fn graph_frame(scene: &Scene) -> Duration {
     frames.min().unwrap_or(graph::CALM)
 }
 
+/// A docked strip part way on or off its edge, for the window that has to move
+/// itself (macOS does its own in `appkit.rs`). Amounts are the share of the
+/// strip that is off the screen, 0 to 1.
+#[cfg_attr(target_os = "macos", allow(dead_code))]
+#[derive(Debug, Clone, Copy)]
+pub struct Slide {
+    pub from: f32,
+    pub to: f32,
+    pub began: Instant,
+}
+
+#[cfg_attr(target_os = "macos", allow(dead_code))]
+impl Slide {
+    pub fn leaving(&self) -> bool {
+        self.to > 0.5
+    }
+
+    /// Where the strip is now, and whether it has arrived. Coming on is quick
+    /// to start and soft to land; leaving is shorter and speeds up.
+    pub fn at(&self, now: Instant) -> (f32, bool) {
+        let seconds = if self.leaving() { 0.17 } else { 0.24 };
+        let t = (now.saturating_duration_since(self.began).as_secs_f32() / seconds).min(1.0);
+        let eased = if self.leaving() { t.powi(3) } else { 1.0 - (1.0 - t).powi(4) };
+        (self.from + (self.to - self.from) * eased, t >= 1.0)
+    }
+}
+
 /// Make the cover picture ready once, not on every redraw.
 pub fn ready_art(ready: &mut Option<(u64, image::Handle)>, playing: Option<&Playing>) {
     let art = playing.and_then(|p| p.art.as_ref());
@@ -397,6 +424,22 @@ mod tests {
     use super::*;
     use iced::widget::responsive;
     use iced::Theme;
+
+    #[test]
+    fn a_slide_runs_from_one_end_to_the_other_without_turning_back() {
+        let began = Instant::now();
+        for (from, to) in [(1.0, 0.0), (0.0, 1.0), (0.4, 0.0)] {
+            let slide = Slide { from, to, began };
+            assert_eq!(slide.at(began - Duration::from_millis(40)), (from, false));
+            let mut last = from;
+            for ms in 0..=300 {
+                let (share, _) = slide.at(began + Duration::from_millis(ms));
+                assert!((share - last) * (to - from) >= 0.0, "{from} {to} {ms}");
+                last = share;
+            }
+            assert_eq!(slide.at(began + Duration::from_secs(1)), (to, true));
+        }
+    }
 
     /// Draws the theme page, at every strip size. Run like `cards`' snapshots.
     #[test]

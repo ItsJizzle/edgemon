@@ -100,7 +100,7 @@ cd ~/projects/edgemon && ./scripts/run.sh native
 | Click a dial card, or Menu > **Dials** > **CPU: temp** (or GPU, RAM, VRAM, Disk) | The dial steps to the next reading: temperature, load or used, clock speed, power |
 | Menu > **Graphs** > **CPU: dial** (or any other card listed) | That card becomes a line graph of the last minute, sliding left; press again for the dial |
 | Menu > **Window** > **Move edge**, four times | Cards fit on all four edges, nothing cut off |
-| Ctrl+Alt+E | Strip hides, then comes back |
+| Ctrl+Alt+E | The strip slides off its edge, then slides back. With another monitor beyond that edge it just disappears and reappears |
 | Menu > **Window** > **Windows: beside**, then maximise a window | The window stops at the strip. Press it for **Windows: under** and the window goes underneath |
 | Menu > **Window** > **Docked** | A normal window you can drag; press **Floating** to dock it again |
 | Menu > **Window** > **Hide**, then run the command below | It comes back |
@@ -186,7 +186,7 @@ cd ~/projects/edgemon && ./scripts/run.sh native
 | Three-bar button > **Graphs** > **CPU: dial** | The CPU card becomes a line graph of the last minute, sliding left. It takes a few seconds to draw the first line |
 | Play something in Spotify or a browser | Title, artist and a picture on the music card |
 | The three buttons on the music card | Previous, play or pause, next |
-| Control+Option+E | Strip hides, then comes back |
+| Control+Option+E | The strip slides off its edge, then slides back |
 | Three-bar button > **Window** > **Move edge**, four times | It visits all four edges |
 | **Window** > **Docked** | A normal window you can drag; press **Floating** to dock it again |
 | Switch to another desktop (Control+arrow) | The strip is there too |
