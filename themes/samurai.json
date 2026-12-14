@@ -1,0 +1,21 @@
+{
+  "name": "Samurai",
+  "background": "#0c0a09",
+  "panel": "#1b1613",
+  "border": "#6b2d1f",
+  "text": "#f7eedd",
+  "dim": "#dbab4c",
+  "track": "#3a2c22",
+  "arc_from": "#e3ad45",
+  "arc_to": "#ec432a",
+  "button": "#241c17",
+  "button_hover": "#4a2a1c",
+  "glow": 0.2,
+  "corner": 2,
+  "arc_width": 1.0,
+  "segments": 0,
+  "round_ends": true,
+  "art": "samurai",
+  "panel_opacity": 0.7,
+  "font": ""
+}

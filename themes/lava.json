@@ -1,0 +1,21 @@
+{
+  "name": "Lava",
+  "background": "#100705",
+  "panel": "#22100b",
+  "border": "#7d2d10",
+  "text": "#fff2e8",
+  "dim": "#ffa766",
+  "track": "#451d12",
+  "arc_from": "#ffd23f",
+  "arc_to": "#ff4a1c",
+  "button": "#2c140d",
+  "button_hover": "#5e2511",
+  "glow": 0.4,
+  "corner": 6,
+  "arc_width": 1.0,
+  "segments": 0,
+  "round_ends": true,
+  "art": "lava",
+  "panel_opacity": 0.7,
+  "font": ""
+}

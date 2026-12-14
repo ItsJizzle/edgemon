@@ -11,6 +11,8 @@ edgemon-core = { path = "../core" }
 # Default features stay off so nothing drags in a second D-Bus runtime.
 [target.'cfg(target_os = "linux")'.dependencies]
 futures = "0.3"
+# Paints the theme artwork; iced already draws with it.
+tiny-skia = { version = "0.11", default-features = false, features = ["std", "simd"] }
 iced = { version = "0.14", default-features = false, features = ["tiny-skia", "advanced", "canvas", "image-without-codecs", "smol", "wayland"] }
 iced_exwlshell = { version = "0.21.4", default-features = false, features = ["macros"] }
 iced_wayland_subscriber = "0.21.4"
@@ -20,6 +22,8 @@ iced_test = "0.14"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 futures = "0.3"
+# Paints the theme artwork; iced already draws with it.
+tiny-skia = { version = "0.11", default-features = false, features = ["std", "simd"] }
 iced = { version = "0.14", default-features = false, features = ["tiny-skia", "advanced", "canvas", "image-without-codecs", "smol"] }
 global-hotkey = "0.11"
 # The few things winit does not do: place the window and hide the Dock icon.

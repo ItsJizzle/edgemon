@@ -3,6 +3,8 @@
 
 // Shared by both systems.
 #[cfg(any(target_os = "linux", target_os = "macos"))]
+mod art;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 mod cards;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod controls;

@@ -1,0 +1,21 @@
+{
+  "name": "Night Scanner",
+  "background": "#030304",
+  "panel": "#111013",
+  "border": "#5a0b10",
+  "text": "#ffecec",
+  "dim": "#ff8080",
+  "track": "#33101a",
+  "arc_from": "#ff2424",
+  "arc_to": "#ff7a3d",
+  "button": "#1c1013",
+  "button_hover": "#4a1217",
+  "glow": 0.45,
+  "corner": 3,
+  "arc_width": 1.0,
+  "segments": 22,
+  "round_ends": true,
+  "art": "scanner",
+  "panel_opacity": 0.7,
+  "font": ""
+}

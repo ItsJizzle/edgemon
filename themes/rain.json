@@ -1,0 +1,21 @@
+{
+  "name": "Digital Rain",
+  "background": "#000500",
+  "panel": "#041304",
+  "border": "#10501e",
+  "text": "#dcffdf",
+  "dim": "#5fdd70",
+  "track": "#0d3015",
+  "arc_from": "#19c840",
+  "arc_to": "#bdff70",
+  "button": "#082008",
+  "button_hover": "#104016",
+  "glow": 0.45,
+  "corner": 2,
+  "arc_width": 1.0,
+  "segments": 0,
+  "round_ends": true,
+  "art": "rain",
+  "panel_opacity": 0.7,
+  "font": "Fira Code"
+}

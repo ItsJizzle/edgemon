@@ -1,0 +1,21 @@
+{
+  "name": "Aurora",
+  "background": "#030a13",
+  "panel": "#0a1b28",
+  "border": "#1f505e",
+  "text": "#ecfffb",
+  "dim": "#93dccc",
+  "track": "#14333d",
+  "arc_from": "#46f2a3",
+  "arc_to": "#9a88ff",
+  "button": "#0f2533",
+  "button_hover": "#1c4550",
+  "glow": 0.3,
+  "corner": 8,
+  "arc_width": 1.0,
+  "segments": 0,
+  "round_ends": true,
+  "art": "aurora",
+  "panel_opacity": 0.7,
+  "font": ""
+}

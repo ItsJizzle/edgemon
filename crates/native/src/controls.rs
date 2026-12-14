@@ -3,6 +3,7 @@
 use iced::widget::{button, canvas, column, container, float, text, Row};
 use iced::{Alignment, Border, Element, Length, Theme, Vector};
 
+use crate::art;
 use crate::cards::{Style, Swatch, LETTER};
 use crate::icons::{icon, Icon};
 
@@ -235,9 +236,11 @@ pub fn tile<'a, M: Clone + 'a>(one: Tile<'a, M>, (width, height): (f32, f32)) ->
     let (chosen, background) = (one.chosen, style.background);
     let (ring, quiet, hover) = (style.arc_to, style.border, style.dim);
     let radius = if style.cyber { 0.0 } else { style.corner.min(8.0) };
-    let picture = canvas(Swatch { style, name: one.name, unset: one.unset })
+    let card = canvas(Swatch { style, name: one.name, unset: one.unset })
         .width(Length::Fill)
         .height(Length::Fill);
+    // With the theme's picture behind, as the strip will have it.
+    let picture = if one.unset { card.into() } else { art::behind(style, card.into()) };
     button(picture)
         .width(width)
         .height(height)

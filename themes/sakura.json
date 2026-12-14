@@ -1,0 +1,21 @@
+{
+  "name": "Sakura",
+  "background": "#170d14",
+  "panel": "#2b1723",
+  "border": "#6b3a52",
+  "text": "#fff0f6",
+  "dim": "#f2abc6",
+  "track": "#4a2a3f",
+  "arc_from": "#ffc2dc",
+  "arc_to": "#ff5f9e",
+  "button": "#351c2b",
+  "button_hover": "#5e2f49",
+  "glow": 0.3,
+  "corner": 12,
+  "arc_width": 1.0,
+  "segments": 0,
+  "round_ends": true,
+  "art": "sakura",
+  "panel_opacity": 0.7,
+  "font": ""
+}

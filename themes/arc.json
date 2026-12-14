@@ -1,0 +1,21 @@
+{
+  "name": "Arc HUD",
+  "background": "#01080f",
+  "panel": "#061a2b",
+  "border": "#14608f",
+  "text": "#e6faff",
+  "dim": "#86d6f5",
+  "track": "#0d3350",
+  "arc_from": "#22c8ff",
+  "arc_to": "#c4f6ff",
+  "button": "#082540",
+  "button_hover": "#0f4a70",
+  "glow": 0.45,
+  "corner": 4,
+  "arc_width": 1.0,
+  "segments": 44,
+  "round_ends": true,
+  "art": "arc",
+  "panel_opacity": 0.7,
+  "font": ""
+}

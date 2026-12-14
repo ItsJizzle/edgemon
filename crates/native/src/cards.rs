@@ -44,6 +44,8 @@ pub struct Style {
     pub round_ends: bool,
     /// Cyberpunk's own shapes and details.
     pub cyber: bool,
+    /// The picture behind the cards (`art.rs`); empty for none.
+    pub art: String,
     pub font: Font,
 }
 
@@ -74,7 +76,7 @@ impl Style {
             id: theme.id.clone(),
             name: theme.name.clone(),
             background: color(theme.background),
-            panel: color(theme.panel),
+            panel: Color { a: theme.panel_opacity.clamp(0.0, 1.0), ..color(theme.panel) },
             border: color(theme.border),
             text: color(theme.text),
             dim: color(theme.dim),
@@ -89,6 +91,7 @@ impl Style {
             segments: theme.segments.min(60),
             round_ends: theme.round_ends,
             cyber: theme.decor == "cyber",
+            art: theme.art.clone(),
             font,
         }
     }
@@ -1914,6 +1917,42 @@ mod tests {
         save("graph-themes.png", styles.iter().map(|s| page(s, 120.0, data)).collect(), 770.0);
         let sizes = [72.0, 96.0, 210.0, 280.0];
         save("graph-sizes.png", sizes.map(|w| page(&styles[0], w, data)).into(), 690.0);
+        let drawn: Vec<&Style> = styles.iter().filter(|s| !s.art.is_empty()).collect();
+        // Layered as the window is: background, artwork, then the cards.
+        fn layered<'a>(style: &'a Style, shown: Grid, size: Size) -> Element<'a, ()> {
+            let background = style.background;
+            let strip = iced::widget::container(view::<()>(
+                shown, style, None, size.height > size.width, |_| (), |_, _| (), |_| (),
+            ))
+            .padding(4)
+            .width(size.width)
+            .height(size.height);
+            iced::widget::container(crate::art::behind(style, strip.into()))
+                .width(size.width)
+                .height(size.height)
+                .style(move |_| background.into())
+                .into()
+        }
+        for (n, half) in drawn.chunks(5).enumerate() {
+            let strips = half.iter().map(|&style| {
+                let cards = panels(&reading, &config, None, Some((&history, now)));
+                layered(style, grid(cards, 132.0, 792.0, true), Size::new(140.0, 800.0))
+            });
+            save(&format!("art-{n}.png"), strips.collect(), 740.0);
+        }
+        // And along the top of a screen, where there is little height.
+        let mut plain = config.clone();
+        plain.graphs.clear();
+        let tops = drawn.iter().map(|&style| {
+            let cards = panels(&reading, &plain, None, None);
+            layered(style, grid(cards, 72.0, 1462.0, false), Size::new(1470.0, 80.0))
+        });
+        let column: Element<'_, ()> = iced::widget::Column::with_children(tops).spacing(6).into();
+        let size = Size::new(1470.0, 860.0);
+        let mut screen = iced_test::Simulator::with_size(iced::Settings::default(), size, column);
+        let shot = screen.snapshot(&Theme::Dark).expect("drawing");
+        let file = std::path::Path::new(&folder).join("art-top.png");
+        assert!(shot.matches_image(file).expect("saving"));
     }
 
     #[test]

@@ -1,0 +1,21 @@
+{
+  "name": "Deep Sea",
+  "background": "#010e17",
+  "panel": "#06232f",
+  "border": "#155c6e",
+  "text": "#e8fbff",
+  "dim": "#83cbda",
+  "track": "#0e3947",
+  "arc_from": "#2fd9c6",
+  "arc_to": "#4fa6ff",
+  "button": "#08303f",
+  "button_hover": "#105266",
+  "glow": 0.3,
+  "corner": 10,
+  "arc_width": 1.0,
+  "segments": 0,
+  "round_ends": true,
+  "art": "deep",
+  "panel_opacity": 0.7,
+  "font": ""
+}

@@ -1,0 +1,21 @@
+{
+  "name": "Synthwave",
+  "background": "#10061f",
+  "panel": "#1f0e3b",
+  "border": "#6c2d94",
+  "text": "#fdf0ff",
+  "dim": "#8ae9fb",
+  "track": "#3a1d66",
+  "arc_from": "#ff2bd6",
+  "arc_to": "#ffb347",
+  "button": "#2a1350",
+  "button_hover": "#4c2185",
+  "glow": 0.4,
+  "corner": 6,
+  "arc_width": 1.0,
+  "segments": 0,
+  "round_ends": true,
+  "art": "synthwave",
+  "panel_opacity": 0.7,
+  "font": ""
+}

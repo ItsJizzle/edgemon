@@ -137,7 +137,7 @@ pub fn view<'a, M: Clone + 'a>(
         return stack![cards::plate(style, k, width, height), words].into();
     }
     let background = style.panel;
-    let radius = style.corner * k;
+    let radius = style.card_corner(k);
     container(content)
         .center_x(width)
         .center_y(height)

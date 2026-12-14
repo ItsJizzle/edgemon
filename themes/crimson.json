@@ -1,0 +1,21 @@
+{
+  "name": "Crimson",
+  "background": "#200206",
+  "panel": "#3c050e",
+  "border": "#8e1020",
+  "text": "#ffffff",
+  "dim": "#ffb8bd",
+  "track": "#6a1420",
+  "arc_from": "#ffffff",
+  "arc_to": "#ff2b40",
+  "button": "#520a15",
+  "button_hover": "#8a1426",
+  "glow": 0.3,
+  "corner": 8,
+  "arc_width": 1.0,
+  "segments": 0,
+  "round_ends": true,
+  "art": "crimson",
+  "panel_opacity": 0.7,
+  "font": ""
+}

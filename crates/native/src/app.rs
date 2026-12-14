@@ -28,6 +28,7 @@ use iced_exwlshell::settings::{ExWlSettings, LayerShellSettings, StartMode};
 use iced_exwlshell::to_layer_message;
 use iced_wayland_subscriber::shell::{self, ShellEvent, ShellReceiver};
 
+use crate::art;
 use crate::cards::{self, Style};
 use crate::panel::{self, Change};
 use crate::strip::{self, Action, Key, Open, Scene, Slide};
@@ -840,11 +841,12 @@ impl App {
             return panel::view(self.panel_scene()).map(Message::from);
         }
         // `responsive` tells us how long the strip really is.
-        container(responsive(move |size| strip::view(self.scene(), size).map(Message::from)))
-            .width(Length::Fill)
-            .height(Length::Fill)
-            .padding(cards::MARGIN)
-            .into()
+        let strip =
+            container(responsive(move |size| strip::view(self.scene(), size).map(Message::from)))
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .padding(cards::MARGIN);
+        art::behind(self.look(), strip.into())
     }
 
     fn scene(&self) -> Scene<'_> {

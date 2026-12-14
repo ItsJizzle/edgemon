@@ -1,5 +1,5 @@
-//! Themes are small data files. Six are built in (the `themes` folder); more, or
-//! changed copies, go in `~/.config/edgemon/themes/<name>.json`.
+//! Themes are small data files. Sixteen are built in (the `themes` folder); more,
+//! or changed copies, go in `~/.config/edgemon/themes/<name>.json`.
 
 use std::path::{Path, PathBuf};
 
@@ -110,6 +110,10 @@ pub struct Theme {
     pub round_ends: bool,
     /// Extra shapes: "cyber", or empty for plain cards.
     pub decor: String,
+    /// A faint picture behind the cards, by name; empty for none.
+    pub art: String,
+    /// How solid the cards are, so a picture can show through: 1 hides it.
+    pub panel_opacity: f32,
     /// An installed font's name; empty uses the system's usual font.
     pub font: String,
 }
@@ -135,18 +139,30 @@ impl Default for Theme {
             segments: 0,
             round_ends: true,
             decor: String::new(),
+            art: String::new(),
+            panel_opacity: 1.0,
             font: String::new(),
         }
     }
 }
 
-const BUILT_IN: [(&str, &str); 6] = [
+const BUILT_IN: [(&str, &str); 16] = [
     ("neon", include_str!("../../../themes/neon.json")),
     ("cyberpunk", include_str!("../../../themes/cyberpunk.json")),
     ("phosphor", include_str!("../../../themes/phosphor.json")),
     ("dracula", include_str!("../../../themes/dracula.json")),
     ("amber", include_str!("../../../themes/amber.json")),
     ("mono", include_str!("../../../themes/mono.json")),
+    ("crimson", include_str!("../../../themes/crimson.json")),
+    ("sakura", include_str!("../../../themes/sakura.json")),
+    ("arc", include_str!("../../../themes/arc.json")),
+    ("scanner", include_str!("../../../themes/scanner.json")),
+    ("samurai", include_str!("../../../themes/samurai.json")),
+    ("lava", include_str!("../../../themes/lava.json")),
+    ("synthwave", include_str!("../../../themes/synthwave.json")),
+    ("aurora", include_str!("../../../themes/aurora.json")),
+    ("rain", include_str!("../../../themes/rain.json")),
+    ("deep", include_str!("../../../themes/deep.json")),
 ];
 
 impl Theme {
@@ -251,7 +267,26 @@ mod tests {
     fn all_built_in_themes_load() {
         let themes = with_folder(None);
         let names: Vec<&str> = themes.iter().map(|t| t.name.as_str()).collect();
-        assert_eq!(names, ["Neon", "Cyberpunk", "Phosphor", "Dracula", "Amber VFD", "Mono"]);
+        assert_eq!(
+            names,
+            [
+                "Neon", "Cyberpunk", "Phosphor", "Dracula", "Amber VFD", "Mono", "Crimson",
+                "Sakura", "Arc HUD", "Night Scanner", "Samurai", "Lava", "Synthwave", "Aurora",
+                "Digital Rain", "Deep Sea"
+            ]
+        );
+    }
+
+    #[test]
+    fn themes_with_artwork_can_still_be_read() {
+        let contrast = |a: Rgb, b: Rgb| (a.luminance() + 0.05) / (b.luminance() + 0.05);
+        for theme in with_folder(None).into_iter().filter(|t| !t.art.is_empty()) {
+            assert!(theme.panel_opacity < 1.0, "{} hides its picture", theme.id);
+            for surface in [theme.panel, theme.background, theme.button] {
+                assert!(contrast(theme.text, surface) > 10.0, "{} text", theme.id);
+                assert!(contrast(theme.dim, surface) > 4.5, "{} dim", theme.id);
+            }
+        }
     }
 
     #[test]
@@ -310,8 +345,8 @@ mod tests {
         std::fs::write(dir.join("broken.json"), "{").unwrap();
         let themes = with_folder(Some(&dir));
         std::fs::remove_dir_all(&dir).unwrap();
-        assert_eq!(themes.len(), 7);
+        assert_eq!(themes.len(), 17);
         assert_eq!(themes[0].name, "My neon");
-        assert_eq!((themes[6].id.as_str(), themes[6].text), ("zed", Rgb(1, 2, 3)));
+        assert_eq!((themes[16].id.as_str(), themes[16].text), ("zed", Rgb(1, 2, 3)));
     }
 }

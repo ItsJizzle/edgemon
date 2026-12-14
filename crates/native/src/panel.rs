@@ -11,6 +11,7 @@ use edgemon_core::{Command, Edge, Page};
 use iced::widget::{column, container, row, scrollable, sensor, text, toggler, Column, Row, Space};
 use iced::{Alignment, Border, Color, Element, Length};
 
+use crate::art;
 use crate::cards::{self, Style};
 use crate::controls::{self, Flight, Tile};
 use crate::strip::{Action, Key};
@@ -137,8 +138,11 @@ pub fn view<'a>(scene: Scene<'a>) -> Element<'a, Action> {
 
     let radius = if cfg!(target_os = "macos") { cards::WINDOW_RADIUS } else { 0.0 };
     let (background, edge) = (look.background, look.border);
-    container(body.push(list))
+    let contents = container(body.push(list))
         .padding(PAD)
+        .width(Length::Fill)
+        .height(Length::Fill);
+    container(art::behind_menu(look, contents.into()))
         .width(Length::Fill)
         .height(Length::Fill)
         .style(move |_| container::Style {
@@ -692,5 +696,17 @@ mod tests {
         shot("panel-wallpaper.png", &picked);
         shot("panel-cyber.png", &Config { theme: "cyberpunk".into(), ..Config::default() });
         shot("panel-mono.png", &Config { theme: "mono".into(), ..Config::default() });
+        for art in ["crimson", "lava"] {
+            shot(&format!("panel-{art}.png"), &Config { theme: art.into(), ..Config::default() });
+        }
+        // Every preview, without the scrolling that hides most of them.
+        let config = Config { theme: "sakura".into(), ..Config::default() };
+        let themes = strip::styles(&config);
+        let size = Size::new(WIDTH as f32, 1180.0);
+        let page = view(scene(&config, &themes, &reading, &screens, Page::Themes));
+        let mut screen = iced_test::Simulator::with_size(iced::Settings::default(), size, page);
+        let drawn = screen.snapshot(&Theme::Dark).expect("drawing");
+        let file = std::path::Path::new(&folder).join("every-theme.png");
+        assert!(drawn.matches_image(file).expect("saving"));
     }
 }
