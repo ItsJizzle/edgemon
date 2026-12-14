@@ -74,7 +74,7 @@ impl Sampler {
                     fans: metrics
                         .fans
                         .iter()
-                        .map(|fan| Fan { name: fan.name.clone(), rpm: fan.rpm })
+                        .map(|fan| Fan { name: fan_name(&fan.name), rpm: fan.rpm })
                         .collect(),
                 };
                 if answer.send(chip).is_err() {
@@ -83,6 +83,14 @@ impl Sampler {
             }
         });
         Self { ask, answers }
+    }
+}
+
+/// `macmon` numbers fans from `fan0`; people count from 1.
+fn fan_name(raw: &str) -> String {
+    match raw.strip_prefix("fan").and_then(|number| number.parse::<u32>().ok()) {
+        Some(number) => format!("Fan {}", number + 1),
+        None => raw.to_string(),
     }
 }
 
@@ -289,6 +297,13 @@ mod tests {
         assert_eq!(program("Brave Browser Helper (Renderer)"), "Brave Browser");
         assert_eq!(program("com.apple.WebKit.WebContent"), "com.apple.WebKi");
         assert_eq!(program("Finder"), "Finder");
+    }
+
+    #[test]
+    fn fans_are_counted_from_one() {
+        assert_eq!(fan_name("fan0"), "Fan 1");
+        assert_eq!(fan_name("fan1"), "Fan 2");
+        assert_eq!(fan_name("Exhaust"), "Exhaust");
     }
 
     #[test]

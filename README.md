@@ -179,6 +179,7 @@ cd ~/projects/edgemon && ./scripts/run.sh native
 |---|---|
 | Start | A strip on the right edge, between the menu bar and the Dock: clock, CPU, GPU, RAM, disk, network, uptime and top processes. No Dock icon |
 | Compare with Activity Monitor | Memory Used and the busiest programs close to each other |
+| On a Mac with fans | A **Fans RPM** card with each fan's speed, 0 when a fan is stopped. EdgeMon only reads them |
 | Three-bar button > **Cards**, click a name or an arrow | The card hides or shows, or moves one place earlier |
 | Three-bar button > **Look** | A tile for each theme; click one to use it |
 | Click the **Wallpaper** tile, then a colour on your wallpaper | A colour loupe; after the click the strip takes that colour. **Main colour** picks again, **End colour** sets where the dials' gradient ends |

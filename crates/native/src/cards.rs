@@ -221,7 +221,7 @@ pub fn panels(
     }
     if !config.details {
         for panel in &mut panels {
-            if let Body::Gauge { lines, .. } | Body::Graph { lines, .. } = &mut panel.body {
+            if let Body::Gauge { lines, .. } = &mut panel.body {
                 lines.clear();
             }
         }
@@ -340,12 +340,17 @@ fn draw_as_graph(
                 samples.iter().flat_map(|(age, r)| r.fans.iter().map(|f| (*age, f.rpm.into()))),
                 1000.0,
             );
-            let level = |r: &Reading, at: usize| {
-                r.fans.get(at).map(|fan| (f64::from(fan.rpm) / top) as f32)
+            let level = |r: &Reading, name: &str| {
+                let fan = r.fans.iter().find(|fan| fan.name == name)?;
+                Some((f64::from(fan.rpm) / top) as f32)
             };
-            let traces = (0..reading.fans.len().min(3))
+            let traces = reading
+                .fans
+                .iter()
+                .take(3)
+                .enumerate()
                 .rev()
-                .map(|at| trace(at == 0, &|r| level(r, at)))
+                .map(|(at, shown)| trace(at == 0, &|r| level(r, &shown.name)))
                 .collect();
             let others = reading.fans.iter().skip(1).take(2);
             let lines = others.map(|f| format!("{} {}", f.name, f.rpm)).collect();
@@ -363,7 +368,8 @@ fn draw_as_graph(
                     _ => None,
                 }
             };
-            (value.clone(), lines.clone(), vec![trace(true, &level)])
+            let lines = if config.details { lines.clone() } else { Vec::new() };
+            (value.clone(), lines, vec![trace(true, &level)])
         }
     };
     if card == Card::Fans {
@@ -1539,6 +1545,82 @@ mod tests {
         assert!(net.traces.iter().flat_map(|t| &t.points).all(|(_, l)| (0.0..=1.0).contains(l)));
         // A clock has nothing to plot.
         assert!(matches!(panels[2].body, Body::Clock { .. }));
+    }
+
+    /// A minute of a Mac with two fans, resting at first and then spinning up.
+    fn two_fans() -> (History, Reading, Instant) {
+        let mut sensors = Mock::default();
+        let (mut history, start) = (History::default(), Instant::now());
+        let mut reading = sensors.read(false);
+        for second in 0..64_u32 {
+            reading = sensors.read(false);
+            let rpm = 90 * second.saturating_sub(30);
+            reading.fans = vec![
+                edgemon_core::sensors::Fan { name: "Fan 1".into(), rpm },
+                edgemon_core::sensors::Fan { name: "Fan 2".into(), rpm: rpm * 9 / 10 },
+            ];
+            history.push(start + std::time::Duration::from_secs(second.into()), &reading);
+        }
+        (history, reading, start + std::time::Duration::from_millis(63_400))
+    }
+
+    #[test]
+    fn both_fans_and_both_speeds_stay_with_details_off() {
+        let (history, reading, now) = two_fans();
+        let config = Config {
+            cards: vec![Card::Fans, Card::Network, Card::Cpu],
+            graphs: vec![Card::Fans, Card::Network, Card::Cpu],
+            details: false,
+            ..Config::default()
+        };
+        let panels = panels(&reading, &config, None, Some((&history, now)));
+        let text = |at: usize| match &panels[at].body {
+            Body::Graph { value, lines, plot } => (value.clone(), lines.clone(), plot.traces.len()),
+            other => panic!("expected a graph, not {other:?}"),
+        };
+        assert_eq!(text(0), ("2970".into(), vec!["Fan 2 2673".into()], 2));
+        assert_eq!(text(1).1.len(), 1);
+        assert!(text(2).1.is_empty(), "a dial's graph has no lines with details off");
+    }
+
+    /// Two fans as a list and as a graph. Run like `snapshots`.
+    #[test]
+    fn fan_snapshots() {
+        let Some(folder) = std::env::var_os("EDGEMON_SNAPSHOTS") else {
+            return;
+        };
+        let (history, reading, now) = two_fans();
+        let styles: Vec<Style> = edgemon_core::theme::all().iter().map(Style::new).collect();
+        let mut strips: Vec<Element<'_, ()>> = Vec::new();
+        for graphs in [vec![], vec![Card::Fans, Card::Network]] {
+            let config = Config {
+                cards: vec![Card::Fans, Card::Network],
+                graphs,
+                details: false,
+                ..Config::default()
+            };
+            for width in [96.0, 210.0] {
+                let cards = panels(&reading, &config, None, Some((&history, now)));
+                let grid = grid(cards, width - 8.0, 292.0, true);
+                let background = styles[0].background;
+                let cards: Element<'_, ()> =
+                    view(grid, &styles[0], None, true, |_| (), |_| ());
+                strips.push(
+                    iced::widget::container(cards)
+                        .padding(4)
+                        .width(width)
+                        .height(300.0)
+                        .style(move |_| background.into())
+                        .into(),
+                );
+            }
+        }
+        let row: Element<'_, ()> = Row::with_children(strips).spacing(10).into();
+        let size = Size::new(642.0, 300.0);
+        let mut screen = iced_test::Simulator::with_size(iced::Settings::default(), size, row);
+        let shot = screen.snapshot(&Theme::Dark).expect("drawing");
+        let file = std::path::Path::new(&folder).join("fans.png");
+        assert!(shot.matches_image(file).expect("saving"));
     }
 
     #[test]
