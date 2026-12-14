@@ -45,6 +45,12 @@ pub struct Style {
     pub font: Font,
 }
 
+/// The corner radius macOS 27 gives its windows (as reported; Apple publishes
+/// no number), which the strip and the menu take on a Mac.
+pub const WINDOW_RADIUS: f32 = 20.0;
+/// The space between the strip's edge and its cards.
+pub const MARGIN: f32 = 4.0;
+
 fn color(Rgb(r, g, b): Rgb) -> Color {
     Color::from_rgb8(r, g, b)
 }
@@ -82,6 +88,16 @@ impl Style {
             round_ends: theme.round_ends,
             cyber: theme.decor == "cyber",
             font,
+        }
+    }
+
+    /// How round a card's corners are at `scale`. On a Mac they follow the
+    /// window's, one margin in; elsewhere each theme has its own.
+    pub fn card_corner(&self, scale: f32) -> f32 {
+        if cfg!(target_os = "macos") {
+            WINDOW_RADIUS - MARGIN
+        } else {
+            self.corner * scale
         }
     }
 
@@ -904,7 +920,7 @@ pub fn view<'a, M: Clone + 'a>(
         cards,
         size,
         vertical,
-        corner: style.corner * scale,
+        corner: style.card_corner(scale),
         outline: 2.0 * scale.max(1.0),
         accent: style.arc_from,
         on_move: Box::new(on_move),
@@ -1139,7 +1155,7 @@ impl Drawn<'_> {
             let shape = canvas::Path::rounded_rectangle(
                 Point::ORIGIN,
                 Size::new(card_width, card_height),
-                (style.corner * k).into(),
+                style.card_corner(k).into(),
             );
             frame.fill(&shape, style.panel);
         }
@@ -1286,10 +1302,14 @@ impl<Message> canvas::Program<Message> for Swatch<'_> {
             pen.centred("pick colour", middle, height / 2.0 + 7.0, width - 6.0, style.dim, 9.0);
             return vec![frame.into_geometry()];
         }
-        let side = (height - 14.0).min(width - 6.0);
+        // A large tile has room to keep the dial off its top edge.
+        let top = if height >= 80.0 { 7.0 } else { 0.0 };
+        let side = (height - 14.0 - 1.5 * top).min(width - 6.0);
         if side >= 26.0 {
+            pen.origin.y = top;
             pen.gauge(middle - side / 2.0, side, 70.0, (side / 64.0).clamp(0.5, 1.2));
             pen.centred("70", middle, side / 2.0, side * 0.6, style.text, side * 0.26);
+            pen.origin.y = 0.0;
             pen.centred(&self.name, middle, height - 8.0, width - 4.0, style.text, 10.0);
         } else {
             // No room for a dial: the name over a strip of the gradient.
@@ -1388,7 +1408,7 @@ fn cyber_panel(frame: &mut canvas::Frame, style: &Style, width: f32, height: f32
 mod tests {
     use super::*;
     use iced::widget::{Column, Row};
-    use crate::controls::{self, FanButtons, Item};
+    use crate::controls::{self, FanButtons};
     use edgemon_core::sensors::{Mock, Sensors};
 
     fn names(panels: &[Panel]) -> Vec<&str> {
@@ -1608,7 +1628,6 @@ mod tests {
         art: Option<&Handle>,
         (cross, along): (f32, f32),
         vertical: bool,
-        menu: bool,
     ) -> Element<'a, ()> {
         let fans = Some(FanButtons {
             label: "Boost".into(),
@@ -1617,15 +1636,9 @@ mod tests {
             toggle_auto: (),
         });
         let room = along - controls::bar_length(true, vertical) - GAP;
-        let bar = controls::bar(style, fans, menu, (), cross, vertical);
-        let body: Element<'a, ()> = if menu {
-            let labels = ["Back", "Move edge", "Docked", "Windows: beside", "Next screen", "Hide"];
-            let items = labels
-                .map(|label| Item { label: label.into(), on: true, message: (), extra: None });
-            controls::menu(style, items.into(), 10_000.0, (cross, room), vertical, 1.0)
-        } else {
-            view(grid(all(reading), cross, room, vertical), style, art, vertical, |_| (), |_, _| (), |_| ())
-        };
+        let bar = controls::bar(style, fans, false, (), cross, vertical);
+        let body: Element<'a, ()> =
+            view(grid(all(reading), cross, room, vertical), style, art, vertical, |_| (), |_, _| (), |_| ());
         let body = iced::widget::container(body);
         let background = style.background;
         let content: Element<'a, ()> = if vertical {
@@ -1695,15 +1708,14 @@ mod tests {
         for (name, at) in [("neon", 0), ("cyber", 1), ("amber", 4)] {
             let style = &styles[at];
             let strips = [72.0, 96.0, 140.0, 210.0, 280.0].map(|width| {
-                strip(style, &reading, art, (width - 8.0, 792.0), true, false)
+                strip(style, &reading, art, (width - 8.0, 792.0), true)
             });
-            let menu = strip(style, &reading, art, (132.0, 792.0), true, true);
-            let page = Row::with_children(strips).push(menu).spacing(10);
+            let page = Row::with_children(strips).spacing(10);
             save(format!("side-{name}.png"), page.into(), Size::new(1010.0, 800.0));
         }
         let strips = styles.iter().take(2).flat_map(|style| {
             [96.0, 140.0, 210.0].map(|height| {
-                strip(style, &reading, art, (height - 8.0, 1415.0), false, false)
+                strip(style, &reading, art, (height - 8.0, 1415.0), false)
             })
         });
         let page = Column::with_children(strips).spacing(10);

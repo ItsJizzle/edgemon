@@ -70,6 +70,14 @@ impl Controller {
         }
     }
 
+    /// The Mac's show and hide key, as text; `None` is the usual one.
+    pub fn set_hotkey(&mut self, keys: Option<String>) {
+        if self.config.hotkey != keys {
+            self.config.hotkey = keys;
+            self.save();
+        }
+    }
+
     /// Choose a theme by its id. One that is not there changes nothing.
     pub fn set_theme(&mut self, id: &str) {
         if self.themes.iter().any(|theme| theme == id) && self.config.theme != id {
@@ -126,6 +134,14 @@ impl Controller {
                     .and_then(|name| screens.iter().position(|s| s == name))
                     .map_or(0, |index| (index + 1) % screens.len());
                 self.config.monitor = Some(screens[next].clone());
+            }
+            Command::Thickness(width) if THICKNESS.contains(&width) => {
+                self.config.thickness = width;
+            }
+            Command::Screen(number) => {
+                if let Some(name) = screens.get(number) {
+                    self.config.monitor = Some(name.clone());
+                }
             }
             Command::Details => self.config.details = !self.config.details,
             Command::ClockFormat => self.config.clock_12h = !self.config.clock_12h,

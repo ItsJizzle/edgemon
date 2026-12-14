@@ -1,5 +1,6 @@
 //! Settings, commands, the hotkey and the sensors. No drawing code lives here.
 
+pub mod autostart;
 pub mod command;
 pub mod config;
 pub mod controller;
@@ -9,7 +10,8 @@ pub mod fans;
 pub mod history;
 #[cfg(target_os = "linux")]
 pub mod hotkey;
-#[cfg(target_os = "linux")]
+// The Mac build only needs part of it.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 mod install;
 pub mod ipc;
 pub mod media;
@@ -39,6 +41,7 @@ pub struct Launch {
 const HELP: &str = "\
 Options (with EdgeMon already running, these control it):
   --toggle        hide or show the strip
+  --menu          open or close the menu panel
   --show, --hide
   --dock SIDE     left, right, top or bottom
   --edge          move to the next side
@@ -91,7 +94,8 @@ pub fn start(variant: &str) -> Option<Launch> {
             other => {
                 let name = other.trim_start_matches("--");
                 let value = match name {
-                    "dock" | "dial" | "graph" | "card" | "card-up" | "pick" => args.next(),
+                    "dock" | "dial" | "graph" | "card" | "card-up" | "pick" | "thickness"
+                    | "screen-number" => args.next(),
                     _ => None,
                 };
                 command = Command::parse(name, value.as_deref());

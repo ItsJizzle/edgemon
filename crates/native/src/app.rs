@@ -1,10 +1,12 @@
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
+use edgemon_core::autostart;
 use edgemon_core::history::History;
 use edgemon_core::config::Area;
 use edgemon_core::config::{Card, Dial};
 use edgemon_core::coolercontrol::{self, FanState};
+use edgemon_core::hotkey;
 use edgemon_core::media::{self, Control, Playing};
 use edgemon_core::mpris;
 use edgemon_core::picker;
@@ -26,8 +28,9 @@ use iced_exwlshell::settings::{ExWlSettings, LayerShellSettings, StartMode};
 use iced_exwlshell::to_layer_message;
 use iced_wayland_subscriber::shell::{self, ShellEvent, ShellReceiver};
 
-use crate::cards::Style;
-use crate::strip::{self, Action, Menu, Scene, Slide};
+use crate::cards::{self, Style};
+use crate::panel::{self, Change, Page};
+use crate::strip::{self, Action, Key, Scene, Slide};
 
 const VARIANT: &str = "native";
 const APP_ID: &str = "app.edgemon.Native";
@@ -61,9 +64,15 @@ fn commands() -> impl Stream<Item = Message> {
 #[derive(Debug, Clone)]
 enum Message {
     Tick,
-    /// Another step of the menu flying in.
+    /// Another frame of a moving graph.
     Frame,
-    Menu(Menu),
+    /// Only to have everything painted again.
+    Redraw,
+    TogglePanel,
+    Page(Page),
+    Dial(Card, Dial),
+    Startup(bool),
+    Shortcut(Key),
     Command(Command),
     Playing(Option<Playing>),
     Media(Control),
@@ -85,7 +94,12 @@ enum Message {
 impl From<Action> for Message {
     fn from(action: Action) -> Self {
         match action {
-            Action::Menu(page) => Self::Menu(page),
+            Action::TogglePanel => Self::TogglePanel,
+            Action::Page(page) => Self::Page(page),
+            Action::Dial(card, dial) => Self::Dial(card, dial),
+            Action::Startup(on) => Self::Startup(on),
+            Action::Shortcut(key) => Self::Shortcut(key),
+            Action::Redraw => Self::Redraw,
             Action::Command(command) => Self::Command(command),
             Action::Media(control) => Self::Media(control),
             Action::MoveCard(card, onto) => Self::MoveCard(card, onto),
@@ -101,7 +115,11 @@ struct App {
     history: History,
     /// How long between graph frames, worked out from each new reading.
     graph_frame: Duration,
-    menu: Menu,
+    /// The menu's surface, while it is open, and the page it is on.
+    panel: Option<window::Id>,
+    page: Page,
+    /// EdgeMon starts when you log in.
+    startup: bool,
     window: Option<window::Id>,
     slide: Option<Slide>,
     /// The share of the strip that is off the screen just now.
@@ -120,7 +138,6 @@ struct App {
     /// `None` until the user has given EdgeMon a CoolerControl token.
     fans: Option<coolercontrol::Remote>,
     fan_state: FanState,
-    menu_opened: Instant,
     /// Flips on every change, to have the whole strip painted again.
     repaint: bool,
 }
@@ -198,7 +215,9 @@ impl App {
             reading: Reading::default(),
             history: History::default(),
             graph_frame: crate::graph::CALM,
-            menu: Menu::Closed,
+            panel: None,
+            page: Page::default(),
+            startup: autostart::enabled(APP_ID),
             window: None,
             slide: None,
             tucked: 0.0,
@@ -212,10 +231,12 @@ impl App {
             art: None,
             fans,
             fan_state: FanState::default(),
-            menu_opened: Instant::now(),
             repaint: false,
         };
         app.send_fan_rule();
+        if !mock {
+            autostart::refresh(APP_ID);
+        }
         app.styles = strip::styles(&app.controller.config);
         if mock {
             app.show_playing(Some(media::mock()));
@@ -387,6 +408,88 @@ impl App {
         task
     }
 
+    /// Open the menu in its own surface beside the strip.
+    fn open_panel(&mut self) -> Task<Message> {
+        if self.window.is_none() || self.panel.is_some() {
+            return Task::none();
+        }
+        let config = &self.controller.config;
+        let thickness = config.thickness;
+        // As tall as the monitor leaves room for.
+        let own = config.monitor.as_ref().or(self.output.as_ref());
+        let screen = self.areas.iter().find(|(name, _)| own.is_none_or(|own| own == name));
+        let taken = if config.edge.is_vertical() { 60 } else { thickness + 60 };
+        let height = screen
+            .map_or(panel::HEIGHT, |(_, area)| (area[3] as u32).saturating_sub(taken))
+            .clamp(240, panel::HEIGHT);
+
+        let (id, task) = if config.pinned {
+            // With room reserved the desktop already puts it beyond the strip.
+            let gap = 8;
+            let aside = gap + if config.reserve { 0 } else { thickness as i32 };
+            let mut margin = Margin::default();
+            // Level with the end of the strip that has the menu button.
+            let anchor = match config.edge {
+                Edge::Left => {
+                    margin.left = aside;
+                    Anchor::Left | Anchor::Bottom
+                }
+                Edge::Right => {
+                    margin.right = aside;
+                    Anchor::Right | Anchor::Bottom
+                }
+                Edge::Top => {
+                    margin.top = aside;
+                    Anchor::Top | Anchor::Right
+                }
+                Edge::Bottom => {
+                    margin.bottom = aside;
+                    Anchor::Bottom | Anchor::Right
+                }
+            };
+            Message::layershell_open(NewLayerShellSettings {
+                anchor,
+                size: LayerSize::px(panel::WIDTH, height),
+                layer: Layer::Top,
+                exclusive_zone: Some(0),
+                margin: Some(margin),
+                keyboard_interactivity: KeyboardInteractivity::None,
+                output_option: config
+                    .monitor
+                    .clone()
+                    .or_else(|| self.output.clone())
+                    .map_or(OutputOption::Active, OutputOption::OutputName),
+                namespace: Some("edgemon-menu".into()),
+                ..Default::default()
+            })
+        } else {
+            // Wayland does not say where a floating window is, so the desktop
+            // puts this one where it likes.
+            Message::base_window_open(IcedXdgWindowSettings {
+                size: Some(PixelSize::px(panel::WIDTH, height)),
+                app_id: Some(APP_ID.into()),
+                ..Default::default()
+            })
+        };
+        self.panel = Some(id);
+        task
+    }
+
+    fn close_panel(&mut self) -> Task<Message> {
+        match self.panel.take() {
+            Some(id) => window::close(id),
+            None => Task::none(),
+        }
+    }
+
+    fn toggle_panel(&mut self) -> Task<Message> {
+        if self.panel.is_some() {
+            self.close_panel()
+        } else {
+            self.open_panel()
+        }
+    }
+
     /// Processes are only listed while their card is on the strip.
     fn read(&mut self) -> Reading {
         let shown = self.window.is_some();
@@ -470,6 +573,10 @@ impl App {
         if !matches!(message, Message::Slide) {
             self.repaint = !self.repaint;
         }
+        self.act(message)
+    }
+
+    fn act(&mut self, message: Message) -> Task<Message> {
         match message {
             Message::Slide => return self.step_slide(),
             Message::Tick => {
@@ -477,10 +584,18 @@ impl App {
                 self.report_to_fans();
             }
             Message::Fans(state) => self.fan_state = state,
-            Message::Menu(page) => {
-                self.menu = page;
-                self.menu_opened = Instant::now();
+            Message::TogglePanel => return self.toggle_panel(),
+            Message::Page(page) => self.page = page,
+            Message::Dial(card, dial) => self.controller.set_dial(card, dial),
+            Message::Startup(on) => {
+                if let Err(error) = autostart::set(APP_ID, on) {
+                    eprintln!("edgemon: start at login not changed: {error}");
+                }
+                self.startup = autostart::enabled(APP_ID);
             }
+            // The desktop owns the key, so it has the window for changing it.
+            Message::Shortcut(Key::Change) => hotkey::configure(),
+            Message::Shortcut(Key::Cancel | Key::Reset) => {}
             Message::Playing(playing) => self.show_playing(playing),
             Message::Media(control) => match &self.player {
                 Some(player) => player.control(control),
@@ -500,6 +615,12 @@ impl App {
                     strip::set_wallpaper(&mut self.styles, &self.controller.config);
                 }
             }
+            // With the strip hidden, asking for the menu brings both.
+            Message::Command(Command::Menu) if !self.controller.visible => {
+                let shown = self.act(Message::Command(Command::Show));
+                return shown.chain(self.open_panel());
+            }
+            Message::Command(Command::Menu) => return self.toggle_panel(),
             Message::Command(Command::Dial(card)) => {
                 strip::step_dial(&mut self.controller, card, &self.reading);
             }
@@ -537,11 +658,22 @@ impl App {
                         }
                         task
                     }
-                    Effect::Hide => self.leave(),
+                    Effect::Hide => {
+                        let panel = self.close_panel();
+                        Task::batch([panel, self.leave()])
+                    }
                     Effect::Pick(second) => self.pick(second),
                     Effect::Rebuild => {
                         let close = self.close();
-                        Task::batch([close, self.open(false)])
+                        let open = self.open(false);
+                        // The menu moves to the strip's new side.
+                        let panel = if self.panel.is_some() {
+                            let gone = self.close_panel();
+                            Task::batch([gone, self.open_panel()])
+                        } else {
+                            Task::none()
+                        };
+                        Task::batch([close, open, panel])
                     }
                     Effect::Quit => std::process::exit(0),
                 };
@@ -565,7 +697,9 @@ impl App {
             Message::Closed(id) if self.window == Some(id) => {
                 self.window = None;
                 self.controller.visible = false;
+                return self.close_panel();
             }
+            Message::Closed(id) if self.panel == Some(id) => self.panel = None,
             _ => {}
         }
         Task::none()
@@ -594,10 +728,7 @@ impl App {
         if self.slide.is_some() {
             all.push(iced::time::every(Duration::from_millis(8)).map(|_| Message::Slide));
         }
-        // Only while the menu is arriving, so an idle strip costs nothing.
-        if self.window.is_some() && strip::menu_moving(&self.scene()) {
-            all.push(iced::time::every(Duration::from_millis(16)).map(|_| Message::Frame));
-        } else if self.window.is_some() && strip::graph_moving(&self.scene()) {
+        if self.window.is_some() && strip::graph_moving(&self.scene()) {
             all.push(iced::time::every(self.graph_frame).map(|_| Message::Frame));
         }
         // Hidden means no timer, so no readings and no redraws.
@@ -610,12 +741,15 @@ impl App {
         Subscription::batch(all)
     }
 
-    fn view(&self, _window: window::Id) -> Element<'_, Message> {
+    fn view(&self, window: window::Id) -> Element<'_, Message> {
+        if self.panel == Some(window) {
+            return panel::view(self.panel_scene()).map(Message::from);
+        }
         // `responsive` tells us how long the strip really is.
         container(responsive(move |size| strip::view(self.scene(), size).map(Message::from)))
             .width(Length::Fill)
             .height(Length::Fill)
-            .padding(4)
+            .padding(cards::MARGIN)
             .into()
     }
 
@@ -623,17 +757,36 @@ impl App {
         Scene {
             config: &self.controller.config,
             look: self.look(),
-            themes: &self.styles,
             reading: &self.reading,
             history: &self.history,
             playing: self.playing.as_ref(),
             art: self.art.as_ref().map(|(_, handle)| handle),
-            menu: self.menu,
-            menu_opened: self.menu_opened,
+            menu_open: self.panel.is_some(),
             fans: self.fan_state.ready.then(|| self.boost_label()),
             offered: &Card::ALL,
+        }
+    }
+
+    fn panel_scene(&self) -> panel::Scene<'_> {
+        let key = hotkey::status();
+        panel::Scene {
+            config: &self.controller.config,
+            look: self.look(),
+            themes: &self.styles,
+            reading: &self.reading,
+            page: self.page,
+            offered: &Card::ALL,
+            screens: &self.screens,
             can_reserve: true,
             needs_access: false,
+            startup: self.startup,
+            shortcut: panel::Shortcut {
+                keys: key.keys,
+                listening: false,
+                problem: None,
+                change: if key.changeable { Change::Desktop } else { Change::Elsewhere },
+            },
+            fans: self.fan_state.ready,
         }
     }
 }

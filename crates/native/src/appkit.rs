@@ -16,9 +16,10 @@ use objc2_app_kit::{
     NSWindow, NSWindowAnimationBehavior, NSWindowCollectionBehavior,
 };
 use objc2_foundation::{NSPoint, NSRect, NSSize};
-use objc2_quartz_core::CAMediaTimingFunction;
+use objc2_quartz_core::{kCACornerCurveContinuous, CAMediaTimingFunction};
 use raw_window_handle::RawWindowHandle;
 
+use crate::cards::WINDOW_RADIUS;
 use crate::room::Rect;
 
 /// Where the window goes.
@@ -101,6 +102,125 @@ fn chosen(mtm: MainThreadMarker, place: &Place) -> Option<Retained<NSScreen>> {
         .or_else(|| NSScreen::mainScreen(mtm))
 }
 
+/// Round the corners as the system rounds its own windows. A window with a
+/// title bar already has them; ours without one does not.
+fn round(window: &NSWindow) {
+    let Some(view) = window.contentView() else { return };
+    view.setWantsLayer(true);
+    let Some(layer) = view.layer() else { return };
+    layer.setCornerRadius(f64::from(WINDOW_RADIUS));
+    // The curve Apple's own windows use, not a plain quarter circle.
+    // SAFETY: a constant string that the system provides.
+    layer.setCornerCurve(unsafe { kCACornerCurveContinuous });
+    layer.setMasksToBounds(true);
+    window.setOpaque(false);
+    window.setBackgroundColor(Some(&NSColor::clearColor()));
+    window.invalidateShadow();
+}
+
+/// Where the window is, as `[x, y, width, height]`.
+pub fn frame_of(window: &dyn iced::window::Window) -> Option<[f64; 4]> {
+    let frame = ns_window(window)?.frame();
+    Some([frame.origin.x, frame.origin.y, frame.size.width, frame.size.height])
+}
+
+/// Space between the strip and the menu.
+const BESIDE: f64 = 8.0;
+/// How far the menu moves as it arrives, and how long it takes.
+const DRIFT: f64 = 14.0;
+const ARRIVE: f64 = 0.18;
+
+/// Where the menu goes: on the inner side of the strip, level with the end that
+/// has the menu button, and inside the usable part of the screen.
+fn beside(strip: NSRect, area: NSRect, edge: Edge, (width, height): (f64, f64)) -> NSRect {
+    let (left, bottom) = (area.origin.x, area.origin.y);
+    let (right, top) = (left + area.size.width, bottom + area.size.height);
+    let (x, y, height) = if edge.is_vertical() {
+        let before = strip.origin.x - BESIDE - width;
+        let after = strip.origin.x + strip.size.width + BESIDE;
+        let x = match edge {
+            Edge::Left if after + width <= right => after,
+            Edge::Left => before,
+            _ if before >= left => before,
+            _ => after,
+        };
+        (x, strip.origin.y, height.min(area.size.height))
+    } else {
+        let under = strip.origin.y - BESIDE - bottom;
+        let over = top - (strip.origin.y + strip.size.height) - BESIDE;
+        let (first, other) = if edge == Edge::Top { (under, over) } else { (over, under) };
+        let is_first = first >= height || first >= other;
+        let below = (edge == Edge::Top) == is_first;
+        let height = height.min(if below { under } else { over });
+        let y = if below {
+            strip.origin.y - BESIDE - height
+        } else {
+            strip.origin.y + strip.size.height + BESIDE
+        };
+        (strip.origin.x + strip.size.width - width, y, height)
+    };
+    let x = x.min(right - width).max(left);
+    let y = y.min(top - height).max(bottom);
+    NSRect::new(NSPoint::new(x, y), NSSize::new(width, height))
+}
+
+/// Show the menu's window beside the strip. A docked strip's place is worked
+/// out, as it may still be sliding; a floating one is where `strip` says.
+pub fn place_panel(
+    window: &dyn iced::window::Window,
+    place: &Place,
+    strip: Option<[f64; 4]>,
+    size: (f64, f64),
+    arriving: bool,
+) {
+    let found = MainThreadMarker::new()
+        .and_then(|mtm| Some((ns_window(window)?, chosen(mtm, place)?.visibleFrame())));
+    let Some((ns_window, area)) = found else { return };
+    let strip = match strip.filter(|_| !place.docked) {
+        Some([x, y, w, h]) => NSRect::new(NSPoint::new(x, y), NSSize::new(w, h)),
+        None => frame(area, place),
+    };
+    let home = beside(strip, area, place.edge, size);
+
+    ns_window.setCollectionBehavior(
+        NSWindowCollectionBehavior::CanJoinAllSpaces
+            | NSWindowCollectionBehavior::FullScreenAuxiliary,
+    );
+    ns_window.setMovable(false);
+    ns_window.setAnimationBehavior(NSWindowAnimationBehavior::None);
+    ns_window.setColorSpace(Some(&NSColorSpace::deviceRGBColorSpace()));
+    round(&ns_window);
+    ns_window.setHasShadow(true);
+    if !arriving {
+        ns_window.setFrame_display(home, true);
+        ns_window.orderFrontRegardless();
+        return;
+    }
+
+    // Start a little towards the strip, and settle.
+    let (dx, dy) = match place.edge {
+        Edge::Left => (-DRIFT, 0.0),
+        Edge::Right => (DRIFT, 0.0),
+        Edge::Top => (0.0, DRIFT),
+        Edge::Bottom => (0.0, -DRIFT),
+    };
+    let start = NSRect::new(NSPoint::new(home.origin.x + dx, home.origin.y + dy), home.size);
+    ns_window.setFrame_display(start, true);
+    ns_window.setAlphaValue(0.0);
+    ns_window.orderFrontRegardless();
+    let changes = RcBlock::new(move |context: NonNull<NSAnimationContext>| {
+        // SAFETY: AppKit passes the context that is current for this block.
+        let context = unsafe { context.as_ref() };
+        context.setDuration(ARRIVE);
+        let timing = CAMediaTimingFunction::functionWithControlPoints(0.16, 1.0, 0.3, 1.0);
+        context.setTimingFunction(Some(&timing));
+        let animated = ns_window.animator();
+        animated.setFrame_display(home, true);
+        animated.setAlphaValue(1.0);
+    });
+    NSAnimationContext::runAnimationGroup(&changes);
+}
+
 /// Move the window into place. Returns the names of the screens there are, and
 /// the usable part of the screen the window went on, counted as for `Rect`.
 /// An `unseen` window is left see-through, to be brought on by `slide`.
@@ -142,6 +262,7 @@ pub fn place(
         ns_window.setHasShadow(false);
         // macOS has its own shrink and fade for closing windows; `slide` is enough.
         ns_window.setAnimationBehavior(NSWindowAnimationBehavior::None);
+        round(&ns_window);
     }
     let mut rect = frame(screen.visibleFrame(), place);
     if !place.docked {
@@ -281,5 +402,21 @@ mod tests {
         assert_eq!(placed(Edge::Top, true), (0.0, 828.0, 1470.0, 96.0));
         assert_eq!(placed(Edge::Bottom, true), (0.0, 60.0, 1470.0, 96.0));
         assert_eq!(placed(Edge::Right, false), (687.0, 292.0, 96.0, 400.0));
+    }
+
+    #[test]
+    fn the_menu_opens_beside_the_strip_and_on_screen() {
+        let area = NSRect::new(NSPoint::new(0.0, 60.0), NSSize::new(1470.0, 864.0));
+        let menu = |edge, docked| {
+            let place = Place { edge, thickness: 96, docked, screen: None, floating: (96, 400) };
+            let r = beside(frame(area, &place), area, edge, (320.0, 600.0));
+            (r.origin.x, r.origin.y, r.size.width, r.size.height)
+        };
+        assert_eq!(menu(Edge::Right, true), (1046.0, 60.0, 320.0, 600.0));
+        assert_eq!(menu(Edge::Left, true), (104.0, 60.0, 320.0, 600.0));
+        // Under a top strip and over a bottom one, at the menu button's end.
+        assert_eq!(menu(Edge::Top, true), (1150.0, 220.0, 320.0, 600.0));
+        assert_eq!(menu(Edge::Bottom, true), (1150.0, 164.0, 320.0, 600.0));
+        assert_eq!(menu(Edge::Right, false), (359.0, 292.0, 320.0, 600.0));
     }
 }

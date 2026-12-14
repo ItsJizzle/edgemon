@@ -16,7 +16,7 @@ ureq = { version = "3", default-features = false, features = ["rustls"] }
 ashpd = { version = "0.14", default-features = false, features = ["tokio", "global_shortcuts", "screenshot"] }
 futures-util = "0.3"
 libc = "0.2"
-tokio = { version = "1", features = ["rt", "time"] }
+tokio = { version = "1", features = ["rt", "sync", "time"] }
 zbus = { version = "6", default-features = false, features = ["tokio"] }
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]

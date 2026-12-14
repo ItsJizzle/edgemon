@@ -4,8 +4,9 @@ use std::cell::Cell;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
+use edgemon_core::autostart;
 use edgemon_core::history::History;
-use edgemon_core::config::Card;
+use edgemon_core::config::{Card, Dial};
 use edgemon_core::mac_media;
 use edgemon_core::media::{self, Control, Playing};
 use edgemon_core::sensors::{self, Reading, Sensors};
@@ -14,15 +15,15 @@ use edgemon_core::{Command, Controller, Effect};
 use futures::channel::mpsc::{unbounded, UnboundedReceiver};
 use futures::channel::oneshot;
 use futures::{Stream, StreamExt};
-use global_hotkey::hotkey::{Code, HotKey, Modifiers};
-use global_hotkey::{GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState};
 use iced::widget::{container, image, responsive};
-use iced::{window, Color, Element, Length, Size, Subscription, Task};
+use iced::{keyboard, window, Color, Element, Length, Size, Subscription, Task};
 
 use crate::appkit::{self, Place};
-use crate::cards::Style;
+use crate::cards::{self, Style};
+use crate::panel::{self, Change, Page};
 use crate::room::{self, Rect, Room, Space};
-use crate::strip::{self, Action, Menu, Scene};
+use crate::shortcut::{self, Keys, Press};
+use crate::strip::{self, Action, Key, Scene};
 
 const VARIANT: &str = "native";
 const APP_ID: &str = "app.edgemon.Native";
@@ -32,6 +33,17 @@ static PLAYING: Mutex<Option<UnboundedReceiver<Option<Playing>>>> = Mutex::new(N
 fn playing() -> impl Stream<Item = Message> {
     let receiver = PLAYING.lock().ok().and_then(|mut slot| slot.take());
     futures::stream::iter(receiver).flatten().map(Message::Playing)
+}
+
+/// Key presses and the panel losing the keyboard, for choosing a new hotkey.
+fn typed(event: iced::Event, _: iced::event::Status, id: window::Id) -> Option<Message> {
+    match event {
+        iced::Event::Keyboard(keyboard::Event::KeyPressed { physical_key, modifiers, .. }) => {
+            Some(Message::Pressed(id, physical_key, modifiers))
+        }
+        iced::Event::Window(window::Event::Unfocused) => Some(Message::Unfocused(id)),
+        _ => None,
+    }
 }
 
 /// Commands from `--toggle` and the hotkey wait here for the UI to pick them up.
@@ -45,9 +57,17 @@ fn commands() -> impl Stream<Item = Message> {
 #[derive(Debug, Clone)]
 enum Message {
     Tick,
-    /// Another step of the menu flying in.
+    /// Another frame of a moving graph.
     Frame,
-    Menu(Menu),
+    /// Only to have everything painted again.
+    Redraw,
+    TogglePanel,
+    Page(Page),
+    Dial(Card, Dial),
+    Startup(bool),
+    Shortcut(Key),
+    Pressed(window::Id, keyboard::key::Physical, keyboard::Modifiers),
+    Unfocused(window::Id),
     Command(Command),
     Playing(Option<Playing>),
     Media(Control),
@@ -68,7 +88,12 @@ enum Message {
 impl From<Action> for Message {
     fn from(action: Action) -> Self {
         match action {
-            Action::Menu(page) => Self::Menu(page),
+            Action::TogglePanel => Self::TogglePanel,
+            Action::Page(page) => Self::Page(page),
+            Action::Dial(card, dial) => Self::Dial(card, dial),
+            Action::Startup(on) => Self::Startup(on),
+            Action::Shortcut(key) => Self::Shortcut(key),
+            Action::Redraw => Self::Redraw,
             Action::Command(command) => Self::Command(command),
             Action::Media(control) => Self::Media(control),
             Action::MoveCard(card, onto) => Self::MoveCard(card, onto),
@@ -84,8 +109,15 @@ struct App {
     history: History,
     /// How long between graph frames, worked out from each new reading.
     graph_frame: Duration,
-    menu: Menu,
-    menu_opened: Instant,
+    /// The menu's window, while it is open, and the page it is on.
+    panel: Option<window::Id>,
+    page: Page,
+    /// The hotkey, and whether the menu is waiting for a new one.
+    keys: Keys,
+    listening: bool,
+    problem: Option<String>,
+    /// EdgeMon starts when you log in.
+    startup: bool,
     /// Flips on every change but a graph's frame, to have everything painted
     /// again: only those frames are trusted to repaint just what moved.
     repaint: bool,
@@ -110,31 +142,6 @@ struct App {
     art: Option<(u64, image::Handle)>,
 }
 
-/// Control + Option + E. The manager has to be kept for the key to stay registered,
-/// and has to be made on the main thread.
-fn hotkey(send: impl Fn() + Send + Sync + 'static) -> Option<GlobalHotKeyManager> {
-    let key = HotKey::new(Some(Modifiers::CONTROL | Modifiers::ALT), Code::KeyE);
-    let manager = GlobalHotKeyManager::new().and_then(|manager| {
-        manager.register(key)?;
-        Ok(manager)
-    });
-    match manager {
-        Ok(manager) => {
-            GlobalHotKeyEvent::set_event_handler(Some(move |event: GlobalHotKeyEvent| {
-                if event.id == key.id() && event.state == HotKeyState::Pressed {
-                    send();
-                }
-            }));
-            println!("edgemon: hotkey is Control+Option+E");
-            Some(manager)
-        }
-        Err(error) => {
-            eprintln!("edgemon: hotkey unavailable: {error}");
-            None
-        }
-    }
-}
-
 pub fn run() -> iced::Result {
     let Some(launch) = edgemon_core::start(VARIANT) else {
         return Ok(());
@@ -146,9 +153,6 @@ pub fn run() -> iced::Result {
     let pressed = sender.clone();
     edgemon_core::serve(VARIANT, APP_ID, "", move |command| {
         let _ = sender.unbounded_send(command);
-    });
-    let _hotkey = hotkey(move || {
-        let _ = pressed.unbounded_send(Command::Toggle);
     });
 
     let controller = launch.controller;
@@ -163,7 +167,14 @@ pub fn run() -> iced::Result {
         })
     });
     iced::daemon(
-        move || App::new(controller.clone(), mock, player.clone()),
+        move || {
+            // The boot runs on the main thread, where the hotkey has to be made.
+            let pressed = pressed.clone();
+            let keys = Keys::new(move || {
+                let _ = pressed.unbounded_send(Command::Toggle);
+            });
+            App::new(controller.clone(), mock, player.clone(), keys)
+        },
         App::update,
         App::view,
     )
@@ -181,15 +192,24 @@ impl App {
         controller: Controller,
         mock: bool,
         player: Option<mac_media::Remote>,
+        mut keys: Keys,
     ) -> (Self, Task<Message>) {
+        let problem = keys.set(shortcut::saved(controller.config.hotkey.as_deref())).err();
+        if !mock {
+            autostart::refresh(APP_ID);
+        }
         let mut app = Self {
             controller,
             sensors: sensors::source(mock),
             reading: Reading::default(),
             history: History::default(),
             graph_frame: crate::graph::CALM,
-            menu: Menu::Closed,
-            menu_opened: Instant::now(),
+            panel: None,
+            page: Page::default(),
+            keys,
+            listening: false,
+            problem,
+            startup: autostart::enabled(APP_ID),
             repaint: false,
             window: None,
             unseen: false,
@@ -345,6 +365,83 @@ impl App {
         }
     }
 
+    /// Open the menu in its own window beside the strip.
+    fn open_panel(&mut self) -> Task<Message> {
+        if self.window.is_none() || self.panel.is_some() {
+            return Task::none();
+        }
+        let (id, opened) = window::open(window::Settings {
+            size: Size::new(panel::WIDTH as f32, panel::HEIGHT as f32),
+            decorations: false,
+            resizable: false,
+            level: window::Level::AlwaysOnTop,
+            // `appkit::place_panel` shows it, once it is where it belongs.
+            visible: false,
+            ..Default::default()
+        });
+        self.panel = Some(id);
+        self.problem = None;
+        let beside = self.beside_strip(true);
+        opened.discard().chain(beside).chain(window::gain_focus(id))
+    }
+
+    /// Put the menu next to the strip as it is now.
+    fn beside_strip(&self, arriving: bool) -> Task<Message> {
+        let (Some(strip), Some(panel)) = (self.window, self.panel) else {
+            return Task::none();
+        };
+        let place = self.place();
+        let size = (f64::from(panel::WIDTH), f64::from(panel::HEIGHT));
+        window::run(strip, |window| appkit::frame_of(window)).then(move |strip| {
+            let place = place.clone();
+            window::run(panel, move |window| {
+                appkit::place_panel(window, &place, strip, size, arriving)
+            })
+            .discard()
+        })
+    }
+
+    fn close_panel(&mut self) -> Task<Message> {
+        self.stop_listening();
+        match self.panel.take() {
+            Some(id) => window::close(id),
+            None => Task::none(),
+        }
+    }
+
+    fn toggle_panel(&mut self) -> Task<Message> {
+        if self.panel.is_some() {
+            self.close_panel()
+        } else {
+            self.open_panel()
+        }
+    }
+
+    /// Back to the saved key, if the menu had let go of it to hear a new one.
+    fn stop_listening(&mut self) {
+        if std::mem::take(&mut self.listening) {
+            let saved = shortcut::saved(self.controller.config.hotkey.as_deref());
+            self.problem = self.keys.set(saved).err();
+        }
+    }
+
+    /// Try a new key; keep the old one if it cannot be had.
+    fn take_keys(&mut self, key: global_hotkey::hotkey::HotKey) {
+        self.listening = false;
+        match self.keys.set(key) {
+            Ok(()) => {
+                let usual = key == shortcut::usual();
+                self.controller.set_hotkey((!usual).then(|| key.into_string()));
+                self.problem = None;
+            }
+            Err(problem) => {
+                let saved = shortcut::saved(self.controller.config.hotkey.as_deref());
+                let _ = self.keys.set(saved);
+                self.problem = Some(problem);
+            }
+        }
+    }
+
     /// Keep other windows out from under a docked strip that is showing, if asked.
     fn keep_room(&mut self) {
         let config = &self.controller.config;
@@ -368,8 +465,7 @@ impl App {
     }
 
     fn update(&mut self, message: Message) -> Task<Message> {
-        // While the menu is open its frames move buttons about, not graphs.
-        if !matches!(message, Message::Frame) || self.menu != Menu::Closed {
+        if !matches!(message, Message::Frame) {
             self.repaint = !self.repaint;
         }
         let task = self.act(message);
@@ -383,14 +479,47 @@ impl App {
                 self.trusted = room::trusted();
                 self.refresh();
             }
-            Message::Menu(page) => {
-                self.menu = page;
-                self.menu_opened = Instant::now();
+            Message::TogglePanel => return self.toggle_panel(),
+            Message::Page(page) => {
+                self.stop_listening();
+                self.page = page;
             }
+            Message::Dial(card, dial) => self.controller.set_dial(card, dial),
+            Message::Startup(on) => {
+                if let Err(error) = autostart::set(APP_ID, on) {
+                    eprintln!("edgemon: start at login not changed: {error}");
+                }
+                self.startup = autostart::enabled(APP_ID);
+            }
+            Message::Shortcut(Key::Change) => {
+                // Let go of the key, or pressing it again would hide the strip.
+                self.keys.clear();
+                self.listening = true;
+                self.problem = None;
+                return self.panel.map_or_else(Task::none, window::gain_focus);
+            }
+            Message::Shortcut(Key::Cancel) => self.stop_listening(),
+            Message::Shortcut(Key::Reset) => self.take_keys(shortcut::usual()),
+            Message::Pressed(id, key, held) if self.panel == Some(id) => {
+                if self.listening {
+                    match shortcut::read(key, held) {
+                        Press::Keys(keys) => self.take_keys(keys),
+                        Press::Cancel => self.stop_listening(),
+                        Press::Wait => {}
+                        Press::Refused(why) => self.problem = Some(why.into()),
+                    }
+                } else if key == keyboard::key::Physical::Code(keyboard::key::Code::Escape) {
+                    return self.close_panel();
+                }
+            }
+            Message::Unfocused(id) if self.panel == Some(id) => self.stop_listening(),
+            Message::Pressed(..) | Message::Unfocused(_) | Message::Redraw => {}
             Message::Placed((screens, usable)) => {
                 self.screens = screens;
                 self.usable = usable;
                 self.placed = true;
+                // A new edge or size: the menu follows the strip.
+                return self.beside_strip(false);
             }
             Message::Appear if self.unseen => {
                 self.unseen = false;
@@ -421,6 +550,12 @@ impl App {
                     strip::set_wallpaper(&mut self.styles, &self.controller.config);
                 }
             }
+            // With the strip hidden, asking for the menu brings both.
+            Message::Command(Command::Menu) if !self.controller.visible => {
+                let shown = self.act(Message::Command(Command::Show));
+                return shown.chain(self.open_panel());
+            }
+            Message::Command(Command::Menu) => return self.toggle_panel(),
             Message::Command(Command::Dial(card)) => {
                 strip::step_dial(&mut self.controller, card, &self.reading);
             }
@@ -450,8 +585,11 @@ impl App {
                         task
                     }
                     // Not seen yet, so there is nothing to slide off.
-                    Effect::Hide if self.unseen => self.close(),
-                    Effect::Hide => self.slide(false),
+                    Effect::Hide => {
+                        let panel = self.close_panel();
+                        let strip = if self.unseen { self.close() } else { self.slide(false) };
+                        Task::batch([panel, strip])
+                    }
                     Effect::Pick(second) => self.pick(second),
                     Effect::Rebuild => {
                         // Windows go back until we know where the strip ends up.
@@ -469,6 +607,11 @@ impl App {
             Message::Closed(id) if self.window == Some(id) => {
                 self.window = None;
                 self.controller.visible = false;
+                return self.close_panel();
+            }
+            Message::Closed(id) if self.panel == Some(id) => {
+                self.stop_listening();
+                self.panel = None;
             }
             Message::Closed(_) | Message::Frame => {}
         }
@@ -481,10 +624,10 @@ impl App {
             Subscription::run(playing),
             window::close_events().map(Message::Closed),
         ];
-        // Only while the menu is arriving, so an idle strip costs nothing.
-        if self.window.is_some() && strip::menu_moving(&self.scene()) {
-            all.push(iced::time::every(Duration::from_millis(16)).map(|_| Message::Frame));
-        } else if self.window.is_some() && strip::graph_moving(&self.scene()) {
+        if self.panel.is_some() {
+            all.push(iced::event::listen_with(typed));
+        }
+        if self.window.is_some() && strip::graph_moving(&self.scene()) {
             all.push(iced::time::every(self.graph_frame).map(|_| Message::Frame));
         }
         // A moment for the new window to draw before it is seen.
@@ -498,12 +641,15 @@ impl App {
         Subscription::batch(all)
     }
 
-    fn view(&self, _window: window::Id) -> Element<'_, Message> {
+    fn view(&self, window: window::Id) -> Element<'_, Message> {
+        if self.panel == Some(window) {
+            return panel::view(self.panel_scene()).map(Message::from);
+        }
         // `responsive` tells us how long the strip really is.
         container(responsive(move |size| strip::view(self.scene(), size).map(Message::from)))
             .width(Length::Fill)
             .height(Length::Fill)
-            .padding(4)
+            .padding(cards::MARGIN)
             .into()
     }
 
@@ -511,17 +657,36 @@ impl App {
         Scene {
             config: &self.controller.config,
             look: self.look(),
-            themes: &self.styles,
             reading: &self.reading,
             history: &self.history,
             playing: self.playing.as_ref(),
             art: self.art.as_ref().map(|(_, handle)| handle),
-            menu: self.menu,
-            menu_opened: self.menu_opened,
+            menu_open: self.panel.is_some(),
             fans: None,
             offered: &Card::ALL,
+        }
+    }
+
+    fn panel_scene(&self) -> panel::Scene<'_> {
+        let saved = shortcut::saved(self.controller.config.hotkey.as_deref());
+        panel::Scene {
+            config: &self.controller.config,
+            look: self.look(),
+            themes: &self.styles,
+            reading: &self.reading,
+            page: self.page,
+            offered: &Card::ALL,
+            screens: &self.screens,
             can_reserve: true,
             needs_access: self.controller.config.reserve && !self.trusted,
+            startup: self.startup,
+            shortcut: panel::Shortcut {
+                keys: self.keys.active().map(shortcut::words),
+                listening: self.listening,
+                problem: self.problem.clone(),
+                change: Change::Here { reset: saved != shortcut::usual() },
+            },
+            fans: false,
         }
     }
 }

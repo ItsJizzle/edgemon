@@ -13,6 +13,8 @@ mod icons;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod media;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
+mod panel;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 mod shelf;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod strip;
@@ -26,6 +28,8 @@ mod appkit;
 mod mac;
 #[cfg(target_os = "macos")]
 mod room;
+#[cfg(target_os = "macos")]
+mod shortcut;
 
 #[cfg(target_os = "linux")]
 fn main() -> Result<(), iced_exwlshell::Error> {

@@ -47,7 +47,7 @@ fn data_folder() -> Option<PathBuf> {
     set.or_else(|| Some(PathBuf::from(std::env::var_os("HOME")?).join(".local/share")))
 }
 
-fn menu_entry(program: &Path, icon: &Path) -> String {
+pub(crate) fn menu_entry(program: &Path, icon: &Path) -> String {
     // The menu entry rules: quote the path, escape what quotes do not cover, and
     // double any percent sign.
     let mut quoted = String::new();

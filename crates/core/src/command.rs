@@ -13,6 +13,12 @@ pub enum Command {
     ToggleReserve,
     NextSize,
     NextScreen,
+    /// A width picked directly, one of `THICKNESS`.
+    Thickness(u32),
+    /// A monitor picked directly, by its place in the desktop's list.
+    Screen(usize),
+    /// Open or close the menu panel.
+    Menu,
     /// Step what a card's dial shows: the next reading this computer has.
     Dial(Card),
     /// Show the lines under the dials, or the dials alone.
@@ -50,6 +56,9 @@ impl Command {
             "reserve" => Self::ToggleReserve,
             "size" => Self::NextSize,
             "screen" => Self::NextScreen,
+            "thickness" => Self::Thickness(value?.parse().ok()?),
+            "screen-number" => Self::Screen(value?.parse().ok()?),
+            "menu" => Self::Menu,
             "dial" => Self::Dial(Card::parse(value?)?),
             "cpu-dial" => Self::Dial(Card::Cpu),
             "gpu-dial" => Self::Dial(Card::Gpu),
@@ -84,6 +93,9 @@ impl Command {
             Self::ToggleReserve => "reserve".into(),
             Self::NextSize => "size".into(),
             Self::NextScreen => "screen".into(),
+            Self::Thickness(width) => format!("thickness {width}"),
+            Self::Screen(number) => format!("screen-number {number}"),
+            Self::Menu => "menu".into(),
             Self::Dial(card) => format!("dial {}", card.name()),
             Self::Details => "details".into(),
             Self::ClockFormat => "clock".into(),
@@ -121,6 +133,9 @@ mod tests {
             Command::ToggleReserve,
             Command::NextSize,
             Command::NextScreen,
+            Command::Thickness(140),
+            Command::Screen(1),
+            Command::Menu,
             Command::Dial(Card::Ram),
             Command::Details,
             Command::ClockFormat,

@@ -1,6 +1,6 @@
-//! What is on the strip, the same on every system: the cards or the menu, with
-//! the fan and menu buttons pinned at the end. The window around it belongs to
-//! `app.rs` (Linux) and `mac.rs`.
+//! What is on the strip, the same on every system: the cards, with the fan and
+//! menu buttons pinned at the end. The menu itself is `panel.rs`, and the
+//! windows around both belong to `app.rs` (Linux) and `mac.rs`.
 
 use std::time::{Duration, Instant};
 
@@ -8,68 +8,66 @@ use edgemon_core::config::{Card, Config, Dial};
 use edgemon_core::history::History;
 use edgemon_core::media::{Control, Playing};
 use edgemon_core::sensors::Reading;
-use edgemon_core::theme::{self, WALLPAPER};
-use edgemon_core::{Command, Controller, Edge};
+use edgemon_core::theme;
+use edgemon_core::{Command, Controller};
 use iced::widget::{container, image, Column, Row};
 use iced::{Alignment, Element, Length, Size};
 
 use crate::graph;
 use crate::cards::{self, Style, GAP};
-use crate::controls::{self, FanButtons, Item, Tile};
+use crate::controls::{self, FanButtons};
+use crate::panel::Page;
 
-/// What the strip is showing.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Menu {
-    Closed,
-    Main,
-    /// Choosing which cards to show, and their order.
-    Cards,
-    /// What each dial shows.
-    Dials,
-    /// Which cards are line graphs.
-    Graphs,
-    /// Theme and size.
-    Look,
-    /// Where the strip sits.
-    Window,
-}
-
-/// Something pressed on the strip.
+/// Something pressed, on the strip or its menu.
 #[derive(Debug, Clone)]
 pub enum Action {
-    Menu(Menu),
+    /// Open the menu panel, or close it.
+    TogglePanel,
+    /// Go to another page of it.
+    Page(Page),
     Command(Command),
     Media(Control),
-    /// A card was dragged onto another.
+    /// A card was dragged, or stepped, onto another.
     MoveCard(Card, Card),
     /// A theme tile was pressed.
     Theme(String),
+    /// What a card's dial should show.
+    Dial(Card, Dial),
+    /// Start at log in, or not.
+    Startup(bool),
+    /// Something about the show and hide key.
+    Shortcut(Key),
+    /// Nothing to change, only to draw again.
+    Redraw,
+}
+
+/// The buttons for the show and hide key.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Key {
+    Change,
+    Cancel,
+    /// Back to the usual key.
+    Reset,
 }
 
 /// Everything needed to draw the strip.
 pub struct Scene<'a> {
     pub config: &'a Config,
     pub look: &'a Style,
-    /// Every theme there is, for the tiles.
-    pub themes: &'a [Style],
     pub reading: &'a Reading,
     /// Earlier readings, for graphs.
     pub history: &'a History,
     pub playing: Option<&'a Playing>,
     pub art: Option<&'a image::Handle>,
-    pub menu: Menu,
-    pub menu_opened: Instant,
+    /// The menu panel is open, so its button closes it.
+    pub menu_open: bool,
     /// The Boost button's label, when fan control is set up.
     pub fans: Option<String>,
     /// The cards this build can fill.
     pub offered: &'a [Card],
-    /// Whether other windows can be kept out from under the strip.
-    pub can_reserve: bool,
-    /// That is switched on, but the system has not allowed it yet (macOS).
-    pub needs_access: bool,
 }
 
-/// The cards (or the menu), with the fan and menu buttons pinned at the end.
+/// The cards, with the fan and menu buttons pinned at the end.
 pub fn view<'a>(scene: Scene<'a>, size: Size) -> Element<'a, Action> {
     let config = scene.config;
     let vertical = config.edge.is_vertical();
@@ -84,33 +82,17 @@ pub fn view<'a>(scene: Scene<'a>, size: Size) -> Element<'a, Action> {
     });
     let along = if vertical { size.height } else { size.width };
     let room = along - controls::bar_length(fans.is_some(), vertical) - GAP;
-    let open = scene.menu != Menu::Closed;
-    let toggle = Action::Menu(if open { Menu::Closed } else { Menu::Main });
-    let bar = controls::bar(look, fans, open, toggle, cross, vertical);
+    let toggle = Action::TogglePanel;
+    let bar = controls::bar(look, fans, scene.menu_open, toggle, cross, vertical);
 
-    let body: Element<'a, Action> = if open {
-        let items = menu_items(&scene, vertical);
-        let elapsed = scene.menu_opened.elapsed().as_secs_f32() * 1000.0;
-        // Buttons come in from the screen edge the strip is on.
-        let from = if matches!(config.edge, Edge::Left | Edge::Top) { -1.0 } else { 1.0 };
-        if scene.menu == Menu::Look {
-            let mut items = items;
-            let back = items.remove(0);
-            let tiles = tiles(&scene);
-            controls::looks(look, back, tiles, items, elapsed, (cross, room), vertical, from)
-        } else {
-            controls::menu(look, items, elapsed, (cross, room), vertical, from)
-        }
-    } else {
-        let past = Some((scene.history, Instant::now()));
-        let panels = panels(config, scene.offered, scene.reading, scene.playing, past);
-        let grid = cards::grid(panels, cross, room, vertical);
-        let dial = |card| match card {
-            Card::Clock => Action::Command(Command::ClockFormat),
-            card => Action::Command(Command::Dial(card)),
-        };
-        cards::view(grid, look, scene.art, vertical, Action::Media, Action::MoveCard, dial)
+    let past = Some((scene.history, Instant::now()));
+    let panels = panels(config, scene.offered, scene.reading, scene.playing, past);
+    let grid = cards::grid(panels, cross, room, vertical);
+    let dial = |card| match card {
+        Card::Clock => Action::Command(Command::ClockFormat),
+        card => Action::Command(Command::Dial(card)),
     };
+    let body = cards::view(grid, look, scene.art, vertical, Action::Media, Action::MoveCard, dial);
 
     let body = container(body).width(Length::Fill).height(Length::Fill);
     if vertical {
@@ -145,125 +127,6 @@ fn panels(
     cards::panels(reading, &config, playing, past)
 }
 
-/// The buttons on the page that is open. Each sub-page starts with Back.
-fn menu_items(scene: &Scene, vertical: bool) -> Vec<Item<Action>> {
-    let config = scene.config;
-    let page = |label: &str, menu| (label.to_string(), Action::Menu(menu));
-    let button = |label: &str, c: Command| (label.to_string(), Action::Command(c));
-    let back = page("Back", Menu::Main);
-    let buttons = match scene.menu {
-        Menu::Closed => Vec::new(),
-        Menu::Cards => return card_menu(scene, vertical),
-        Menu::Main => vec![
-            page("Cards", Menu::Cards),
-            page("Dials", Menu::Dials),
-            page("Graphs", Menu::Graphs),
-            page("Look", Menu::Look),
-            page("Window", Menu::Window),
-            button("Quit", Command::Quit),
-        ],
-        Menu::Dials => {
-            let details = if config.details { "Details: on" } else { "Details: off" };
-            let mut buttons = vec![back, button(details, Command::Details)];
-            // One button for each dial card on show that has a choice.
-            for card in config.cards.iter().filter(|card| scene.offered.contains(card)) {
-                let options = cards::dial_options(*card, scene.reading);
-                if let Some(dial) = config.dial(*card).filter(|_| options.len() > 1) {
-                    let shown = if options.contains(&dial) { dial } else { options[0] };
-                    let press = Action::Command(Command::Dial(*card));
-                    buttons.push((dial_label(*card, shown), press));
-                }
-            }
-            buttons
-        }
-        Menu::Graphs => {
-            let mut items = vec![Item {
-                label: "Back".into(),
-                on: true,
-                message: Action::Menu(Menu::Main),
-                extra: None,
-            }];
-            // One button for each card on show that can be a graph, lit when it is.
-            for card in config.cards.iter().copied() {
-                if Card::GRAPHABLE.contains(&card)
-                    && scene.offered.contains(&card)
-                    && cards::available(card, scene.reading)
-                {
-                    let on = config.graphs.contains(&card);
-                    let kind = match card {
-                        _ if on => "graph",
-                        Card::Network | Card::Fans => "list",
-                        _ => "dial",
-                    };
-                    items.push(Item {
-                        label: format!("{}: {kind}", card_label(card)),
-                        on,
-                        message: Action::Command(Command::Graph(card)),
-                        extra: None,
-                    });
-                }
-            }
-            return items;
-        }
-        // The theme tiles go between Back and the rest.
-        Menu::Look => {
-            let mut buttons = vec![back, button("Next size", Command::NextSize)];
-            if scene.look.id == WALLPAPER {
-                buttons.push(button("Main colour", Command::Pick(false)));
-                buttons.push(button("End colour", Command::Pick(true)));
-            }
-            buttons
-        }
-        Menu::Window => {
-            let mut buttons = vec![
-                back,
-                button("Move edge", Command::NextEdge),
-                button(if config.pinned { "Docked" } else { "Floating" }, Command::TogglePin),
-            ];
-            if scene.can_reserve {
-                let reserve = match (config.reserve, scene.needs_access) {
-                    (true, true) => "Windows: no access",
-                    (true, false) => "Windows: beside",
-                    (false, _) => "Windows: under",
-                };
-                buttons.push(button(reserve, Command::ToggleReserve));
-            }
-            buttons.push(button("Next screen", Command::NextScreen));
-            buttons.push(button("Hide", Command::Hide));
-            buttons
-        }
-    };
-    buttons
-        .into_iter()
-        .map(|(label, message)| Item { label, on: true, message, extra: None })
-        .collect()
-}
-
-/// A tile for every theme, and one to make the wallpaper theme if it is new.
-fn tiles<'a>(scene: &Scene<'a>) -> Vec<Tile<'a, Action>> {
-    let mut tiles: Vec<Tile<'a, Action>> = scene
-        .themes
-        .iter()
-        .map(|style| Tile {
-            style,
-            name: style.name.clone(),
-            chosen: style.id == scene.look.id,
-            unset: false,
-            message: Action::Theme(style.id.clone()),
-        })
-        .collect();
-    if !scene.themes.iter().any(|style| style.id == WALLPAPER) {
-        tiles.push(Tile {
-            style: scene.look,
-            name: "Wallpaper".into(),
-            chosen: false,
-            unset: true,
-            message: Action::Command(Command::Pick(false)),
-        });
-    }
-    tiles
-}
-
 /// Every theme ready to draw, the wallpaper one too if it has its colours.
 pub fn styles(config: &Config) -> Vec<Style> {
     let mut styles: Vec<Style> = theme::all().iter().map(Style::new).collect();
@@ -281,49 +144,11 @@ pub fn set_wallpaper(styles: &mut Vec<Style>, config: &Config) {
     }
 }
 
-/// Shown cards first, in their order, then the hidden ones. Each has a
-/// button to show or hide it, and an arrow to move it earlier.
-fn card_menu(scene: &Scene, vertical: bool) -> Vec<Item<Action>> {
-    let shown = &scene.config.cards;
-    let hidden = Card::ALL.iter().filter(|card| !shown.contains(card));
-    let mut items = vec![Item {
-        label: "Back".into(),
-        on: true,
-        message: Action::Menu(Menu::Main),
-        extra: None,
-    }];
-    for card in shown.iter().chain(hidden).copied() {
-        if !scene.offered.contains(&card) || !cards::available(card, scene.reading) {
-            continue;
-        }
-        let arrow = if vertical { "↑" } else { "←" };
-        items.push(Item {
-            label: card_label(card).into(),
-            on: shown.contains(&card),
-            message: Action::Command(Command::ToggleCard(card)),
-            extra: Some((arrow, Action::Command(Command::CardUp(card)))),
-        });
-    }
-    items
-}
-
-/// True while menu buttons are still flying in.
-pub fn menu_moving(scene: &Scene) -> bool {
-    if scene.menu == Menu::Closed {
-        return false;
-    }
-    let mut items = menu_items(scene, scene.config.edge.is_vertical()).len();
-    if scene.menu == Menu::Look {
-        items += tiles(scene).len();
-    }
-    scene.menu_opened.elapsed().as_secs_f32() * 1000.0 < controls::arrival(items) + 50.0
-}
 
 /// True while there is a graph on show, which scrolls all the time.
 pub fn graph_moving(scene: &Scene) -> bool {
     let config = scene.config;
-    scene.menu == Menu::Closed
-        && config.cards.iter().any(|card| {
+    config.cards.iter().any(|card| {
             config.graphs.contains(card)
                 && scene.offered.contains(card)
                 && cards::available(*card, scene.reading)
@@ -406,30 +231,6 @@ pub fn float_size(
     }
 }
 
-fn card_label(card: Card) -> &'static str {
-    match card {
-        Card::Clock => "Clock",
-        Card::Media => "Music",
-        Card::Cpu => "CPU",
-        Card::Gpu => "GPU",
-        Card::Ram => "RAM",
-        Card::Vram => "VRAM",
-        Card::Disk => "Disk",
-        Card::Network => "Net",
-        Card::Fans => "Fans",
-        Card::Uptime => "Uptime",
-        Card::Processes => "Top",
-    }
-}
-
-fn dial_label(card: Card, dial: Dial) -> String {
-    let reading = match dial {
-        Dial::Load if !matches!(card, Card::Cpu | Card::Gpu) => "used",
-        other => other.name(),
-    };
-    format!("{}: {reading}", card_label(card))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -465,17 +266,13 @@ mod tests {
         let scene = Scene {
             config: &config,
             look: &all[0],
-            themes: &all,
             reading: &reading,
             history: &history,
             playing: None,
             art: None,
-            menu: Menu::Closed,
-            menu_opened: Instant::now(),
+            menu_open: false,
             fans: None,
             offered: &Card::ALL,
-            can_reserve: false,
-            needs_access: false,
         };
         let mut screen =
             iced_test::Simulator::with_size(iced::Settings::default(), size, view(scene, size));
@@ -521,17 +318,13 @@ mod tests {
         let scene = Scene {
             config: &config,
             look: &all[0],
-            themes: &all,
             reading: &reading,
             history: &history,
             playing: None,
             art: None,
-            menu: Menu::Closed,
-            menu_opened: Instant::now(),
+            menu_open: false,
             fans: None,
             offered: &Card::ALL,
-            can_reserve: false,
-            needs_access: false,
         };
         let size = Size::new(96.0, 600.0);
         let strip = view(scene, size);
@@ -596,17 +389,13 @@ mod tests {
                     let scene = Scene {
                         config,
                         look,
-                        themes: all,
                         reading,
                         history,
                         playing: Some(playing),
                         art: None,
-                        menu: Menu::Closed,
-                        menu_opened: start,
+                        menu_open: false,
                         fans: None,
                         offered: &Card::ALL,
-                        can_reserve: false,
-                        needs_access: false,
                     };
                     view(scene, size)
                 });
@@ -626,78 +415,5 @@ mod tests {
         let shot = screen.snapshot(&Theme::Dark).expect("drawing");
         let file = std::path::Path::new(&folder).join("spacing.png");
         assert!(shot.matches_image(file).expect("saving"));
-    }
-
-    /// Draws the theme page, at every strip size. Run like `cards`' snapshots.
-    #[test]
-    fn theme_page_snapshots() {
-        let Some(folder) = std::env::var_os("EDGEMON_SNAPSHOTS") else {
-            return;
-        };
-        let reading = Reading::default();
-        let history = History::default();
-        let opened = Instant::now() - Duration::from_secs(5);
-        let picked = Config {
-            theme: WALLPAPER.into(),
-            wallpaper_main: Some("#2f6f8f".into()),
-            wallpaper_second: Some("#e8a23c".into()),
-            ..Config::default()
-        };
-        let shot = |name: &str, config: &Config, sizes: &[(f32, f32)]| {
-            let all = styles(config);
-            let strips = sizes.iter().map(|&(width, height)| {
-                let mut config = config.clone();
-                let vertical = height > width;
-                config.thickness = if vertical { width } else { height } as u32;
-                config.edge = if vertical { Edge::Right } else { Edge::Bottom };
-                let look = all.iter().find(|s| s.id == config.theme).unwrap_or(&all[0]);
-                (config, look, width, height)
-            });
-            let strips: Vec<_> = strips.collect();
-            let along = strips.iter().all(|(c, ..)| c.edge.is_vertical());
-            let pages = strips.iter().map(|(config, look, width, height)| {
-                let page = responsive(|size| {
-                    let scene = Scene {
-                        config,
-                        look,
-                        themes: &all,
-                        reading: &reading,
-                        history: &history,
-                        playing: None,
-                        art: None,
-                        menu: Menu::Look,
-                        menu_opened: opened,
-                        fans: None,
-                        offered: &Card::ALL,
-                        can_reserve: false,
-                        needs_access: false,
-                    };
-                    view(scene, size)
-                });
-                let background = look.background;
-                container(page)
-                    .padding(4)
-                    .width(*width)
-                    .height(*height)
-                    .style(move |_| background.into())
-                    .into()
-            });
-            let pages: Vec<Element<'_, Action>> = pages.collect();
-            let (whole, both): (Element<'_, Action>, Size) = if along {
-                let wide = sizes.iter().map(|s| s.0 + 10.0).sum();
-                (Row::with_children(pages).spacing(10).into(), Size::new(wide, sizes[0].1))
-            } else {
-                let tall = sizes.iter().map(|s| s.1 + 10.0).sum();
-                (Column::with_children(pages).spacing(10).into(), Size::new(sizes[0].0, tall))
-            };
-            let file = std::path::Path::new(&folder).join(name);
-            let mut screen = iced_test::Simulator::with_size(iced::Settings::default(), both, whole);
-            let drawn = screen.snapshot(&Theme::Dark).expect("drawing");
-            assert!(drawn.matches_image(file).expect("saving"));
-        };
-        let sides = [(72.0, 800.0), (96.0, 800.0), (132.0, 800.0), (210.0, 800.0), (280.0, 800.0)];
-        shot("themes-new.png", &Config::default(), &sides);
-        shot("themes-picked.png", &picked, &sides);
-        shot("themes-across.png", &picked, &[(1470.0, 72.0), (1470.0, 96.0), (1470.0, 132.0)]);
     }
 }

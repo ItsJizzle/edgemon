@@ -1,11 +1,20 @@
-//! Buttons: the bar pinned to the end of the strip, and the menu that flies in
-//! above it.
+//! Buttons: the bar pinned to the end of the strip, and the theme tiles.
 
-use iced::widget::{button, canvas, column, container, float, row, text, Column, Row, Space};
-use iced::{Alignment, Border, Element, Length, Theme, Vector};
+use iced::widget::{button, canvas, column, container, text, Row};
+use iced::{Alignment, Border, Element, Length, Theme};
 
-use crate::cards::{Style, Swatch, GAP, LETTER};
+use crate::cards::{Style, Swatch, LETTER};
 use crate::icons::{icon, Icon};
+
+/// How round a theme's buttons are. On a Mac the menu button sits in the
+/// window's rounded corner, so it has to be round enough to stay inside it.
+pub fn radius(look: &Style) -> f32 {
+    match (look.cyber, cfg!(target_os = "macos")) {
+        (true, _) => 0.0,
+        (false, true) => 10.0,
+        (false, false) => look.corner.min(6.0),
+    }
+}
 
 pub fn button_style(
     look: &Style,
@@ -16,7 +25,7 @@ pub fn button_style(
     } else {
         (look.button_fill(), look.button_lit(), look.on_button())
     };
-    let radius = if look.cyber { 0.0 } else { look.corner.min(6.0) };
+    let radius = radius(look);
     move |_theme, status| {
         let lit = matches!(status, button::Status::Hovered | button::Status::Pressed);
         button::Style {
@@ -128,106 +137,6 @@ pub fn bar<'a, M: Clone + 'a>(
     }
 }
 
-/// One line of the menu: one button, or a button and a small one after it.
-pub struct Item<M> {
-    pub label: String,
-    pub on: bool,
-    pub message: M,
-    /// The arrow that moves a card earlier.
-    pub extra: Option<(&'static str, M)>,
-}
-
-/// Time between one button starting to fly in and the next, and how long each takes.
-const STAGGER: f32 = 30.0;
-const FLIGHT: f32 = 170.0;
-
-/// How long the whole menu takes to arrive, in milliseconds.
-pub fn arrival(items: usize) -> f32 {
-    items as f32 * STAGGER + FLIGHT
-}
-
-/// One menu line as a widget of this size.
-fn line<'a, M: Clone + 'a>(
-    look: &Style,
-    item: Item<M>,
-    (width, height): (f32, f32),
-    vertical: bool,
-) -> Element<'a, M> {
-    match item.extra {
-        None => labelled(look, None, &item.label, item.on, (width, height), item.message),
-        Some((arrow, pressed)) if vertical => row![
-            labelled(look, None, &item.label, item.on, (width - 20.0, height), item.message),
-            labelled(look, None, arrow, item.on, (18.0, height), pressed),
-        ]
-        .spacing(2)
-        .into(),
-        Some((arrow, pressed)) => column![
-            labelled(look, None, &item.label, item.on, (width, height * 0.6), item.message),
-            labelled(look, None, arrow, item.on, (width, height * 0.4), pressed),
-        ]
-        .spacing(2)
-        .into(),
-    }
-}
-
-/// Where each part of the menu is while it flies in.
-#[derive(Clone, Copy)]
-struct Flight {
-    /// Milliseconds since the menu was opened.
-    elapsed: f32,
-    cross: f32,
-    vertical: bool,
-    from: f32,
-}
-
-impl Flight {
-    /// `order` 0 goes first: it is the one next to the menu button.
-    fn fly<'a, M: 'a>(self, order: usize, one: impl Into<Element<'a, M>>) -> Element<'a, M> {
-        let progress = ((self.elapsed - order as f32 * STAGGER) / FLIGHT).clamp(0.0, 1.0);
-        let left = (1.0 - progress).powi(3);
-        let across = left * self.from * (self.cross + 16.0);
-        let shift = if self.vertical { Vector::new(across, 0.0) } else { Vector::new(0.0, across) };
-        float(one).translate(move |_, _| shift).into()
-    }
-}
-
-/// The menu, `elapsed` milliseconds after it was opened. Buttons stack up from
-/// the end where the menu button is, and fly in one by one from `from`.
-pub fn menu<'a, M: Clone + 'a>(
-    look: &Style,
-    items: Vec<Item<M>>,
-    elapsed: f32,
-    (cross, room): (f32, f32),
-    vertical: bool,
-    from: f32,
-) -> Element<'a, M> {
-    let count = items.len().max(1) as f32;
-    let each = (room - GAP * (count - 1.0)) / count;
-    let each = if vertical { each.clamp(14.0, 30.0) } else { each.clamp(30.0, 150.0) };
-    let flight = Flight { elapsed, cross, vertical, from };
-    let total = items.len();
-    let buttons = items.into_iter().enumerate().map(|(index, item)| {
-        let size = if vertical { (cross, each) } else { (each, cross.min(40.0)) };
-        flight.fly(total - 1 - index, line(look, item, size, vertical))
-    });
-    stack(buttons.collect(), cross, vertical)
-}
-
-/// Parts of the menu in a line, pushed up against the menu button.
-fn stack<'a, M: 'a>(parts: Vec<Element<'a, M>>, cross: f32, vertical: bool) -> Element<'a, M> {
-    if vertical {
-        Column::with_children(std::iter::once(Space::new().height(Length::Fill).into()).chain(parts))
-            .spacing(GAP)
-            .width(cross)
-            .into()
-    } else {
-        Row::with_children(std::iter::once(Space::new().width(Length::Fill).into()).chain(parts))
-            .spacing(GAP)
-            .align_y(Alignment::Center)
-            .into()
-    }
-}
-
 /// A theme to choose, shown as a tile.
 pub struct Tile<'a, M> {
     pub style: &'a Style,
@@ -238,7 +147,7 @@ pub struct Tile<'a, M> {
     pub message: M,
 }
 
-fn tile<'a, M: Clone + 'a>(one: Tile<'a, M>, (width, height): (f32, f32)) -> Element<'a, M> {
+pub fn tile<'a, M: Clone + 'a>(one: Tile<'a, M>, (width, height): (f32, f32)) -> Element<'a, M> {
     let style = one.style;
     let (chosen, background) = (one.chosen, style.background);
     let (ring, quiet, hover) = (style.arc_to, style.border, style.dim);
@@ -265,74 +174,4 @@ fn tile<'a, M: Clone + 'a>(one: Tile<'a, M>, (width, height): (f32, f32)) -> Ele
             }
         })
         .into()
-}
-
-/// The size of each tile, and how many sit side by side, on a side strip.
-pub fn tile_grid(count: usize, buttons: usize, (cross, room): (f32, f32)) -> (usize, f32, f32) {
-    let free = room - buttons as f32 * (BUTTON + GAP);
-    // More columns when the strip is wide, or the tiles would be squashed.
-    let mut columns = if cross >= 130.0 { 2 } else { 1 };
-    loop {
-        let rows = count.div_ceil(columns).max(1);
-        let width = (cross - GAP * (columns as f32 - 1.0)) / columns as f32;
-        let height = (free / rows as f32 - GAP).min(width).min(100.0);
-        if height >= 44.0 || width < 90.0 {
-            return (columns, width, height.max(22.0));
-        }
-        columns += 1;
-    }
-}
-
-/// Height of the buttons above and below the tiles.
-const BUTTON: f32 = 26.0;
-
-/// The theme page: Back, a tile for every theme, then the other buttons.
-pub fn looks<'a, M: Clone + 'a>(
-    look: &Style,
-    back: Item<M>,
-    tiles: Vec<Tile<'a, M>>,
-    after: Vec<Item<M>>,
-    elapsed: f32,
-    (cross, room): (f32, f32),
-    vertical: bool,
-    from: f32,
-) -> Element<'a, M> {
-    let flight = Flight { elapsed, cross, vertical, from };
-    // What is nearest the menu button flies in first.
-    let mut order = 1 + tiles.len() + after.len();
-    let mut next = move || {
-        order -= 1;
-        order
-    };
-    let mut parts = Vec::new();
-    if vertical {
-        let (columns, width, height) = tile_grid(tiles.len(), 1 + after.len(), (cross, room));
-        parts.push(flight.fly(next(), line(look, back, (cross, BUTTON), true)));
-        let mut tiles = tiles.into_iter().peekable();
-        while tiles.peek().is_some() {
-            let side_by_side = tiles.by_ref().take(columns);
-            let row = side_by_side.map(|one| flight.fly(next(), tile(one, (width, height))));
-            parts.push(Row::with_children(row.collect::<Vec<_>>()).spacing(GAP).into());
-        }
-        for item in after {
-            parts.push(flight.fly(next(), line(look, item, (cross, BUTTON), true)));
-        }
-    } else {
-        let count = tiles.len().max(1) as f32;
-        let (back_width, side_width) = (48.0, 92.0);
-        let free = room - back_width - side_width - 2.0 * GAP;
-        let width = (free / count - GAP).clamp(30.0, 104.0);
-        parts.push(flight.fly(next(), line(look, back, (back_width, cross.min(40.0)), false)));
-        for one in tiles {
-            parts.push(flight.fly(next(), tile(one, (width, cross))));
-        }
-        // The other buttons share one column.
-        let each = (cross - 2.0 * (after.len().max(1) as f32 - 1.0)) / after.len().max(1) as f32;
-        let column: Vec<Element<'a, M>> = after
-            .into_iter()
-            .map(|item| flight.fly(next(), line(look, item, (side_width, each.min(30.0)), false)))
-            .collect();
-        parts.push(Column::with_children(column).spacing(2).into());
-    }
-    stack(parts, cross, vertical)
 }

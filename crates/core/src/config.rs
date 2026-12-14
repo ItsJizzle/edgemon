@@ -191,6 +191,9 @@ pub struct Config {
     /// dials' gradient ends.
     pub wallpaper_main: Option<String>,
     pub wallpaper_second: Option<String>,
+    /// The key that shows and hides the strip on a Mac, such as
+    /// `control+alt+KeyE`. Linux keeps its key in the desktop's own settings.
+    pub hotkey: Option<String>,
 }
 
 impl Config {
@@ -250,6 +253,7 @@ impl Default for Config {
             theme: "neon".into(),
             wallpaper_main: None,
             wallpaper_second: None,
+            hotkey: None,
         }
     }
 }
