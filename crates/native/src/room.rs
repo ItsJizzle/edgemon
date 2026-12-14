@@ -46,6 +46,17 @@ impl Space {
     /// Where a window has to be to clear the strip; `None` if it can stay. A
     /// window mostly on another screen is left alone.
     pub fn cleared(&self, window: Rect) -> Option<Rect> {
+        self.clear_of(window, true)
+    }
+
+    /// The same without changing its size, for a window that would not narrow;
+    /// `None` if it does not fit beside the strip.
+    fn shifted(&self, window: Rect) -> Option<Rect> {
+        self.clear_of(window, false)
+            .filter(|to| (to.width, to.height) == (window.width, window.height))
+    }
+
+    fn clear_of(&self, window: Rect, may_narrow: bool) -> Option<Rect> {
         let screen = self.screen;
         let (x, y) = (window.x + window.width / 2.0, window.y + window.height / 2.0);
         if x < screen.x || x > screen.x + screen.width {
@@ -63,7 +74,7 @@ impl Space {
         // Worked out with the strip at the far end; the near end is its mirror.
         let near = matches!(self.edge, Edge::Left | Edge::Top);
         let flip = |at: f64, length: f64| if near { from + to - at - length } else { at };
-        let (at, length) = clear(flip(at, length), length, from, to, self.thickness)?;
+        let (at, length) = clear(flip(at, length), length, (from, to), self.thickness, may_narrow)?;
         let at = flip(at, length);
         Some(if sideways {
             Rect { x: at, width: length, ..window }
@@ -75,13 +86,20 @@ impl Space {
 
 /// One direction of `cleared`, with the strip taking the last `strip` points of
 /// `from..to`.
-fn clear(at: f64, length: f64, from: f64, to: f64, strip: f64) -> Option<(f64, f64)> {
+fn clear(
+    at: f64,
+    length: f64,
+    (from, to): (f64, f64),
+    strip: f64,
+    may_narrow: bool,
+) -> Option<(f64, f64)> {
     let limit = to - strip;
     if at + length <= limit + SLACK {
         return None;
     }
     let start = at.max(from);
-    if (at + length - to).abs() <= SIZED_TO_EDGE && limit - start >= SMALLEST {
+    let sized = may_narrow && (at + length - to).abs() <= SIZED_TO_EDGE;
+    if sized && limit - start >= SMALLEST {
         return Some((start, limit - start));
     }
     // Keep its size if it fits beside the strip at all.
@@ -175,8 +193,9 @@ struct Moved {
 #[derive(Default)]
 struct Mover {
     moved: Vec<Moved>,
-    /// Windows that would not clear the strip, and where they stayed.
-    stuck: Vec<(CFType, Rect)>,
+    /// Windows that would not clear the strip: where they stayed, and how
+    /// many ways have been tried.
+    stuck: Vec<(CFType, Rect, u8)>,
 }
 
 impl Mover {
@@ -190,22 +209,34 @@ impl Mover {
                 let Some(now) = frame_of(&window) else {
                     continue;
                 };
-                let Some(target) = space.cleared(now) else {
+                let tried = self
+                    .stuck
+                    .iter()
+                    .find(|(w, at, _)| *w == window && same(*at, now))
+                    .map_or(0, |stuck| stuck.2);
+                // Narrow or move it; if it will not narrow, move it over; then
+                // leave it be until it changes.
+                let target = match tried {
+                    0 => space.cleared(now),
+                    1 => space.shifted(now),
+                    _ => None,
+                };
+                let Some(target) = target else {
                     continue;
                 };
-                if self.stuck.iter().any(|(w, at)| *w == window && same(*at, now)) {
-                    continue;
-                }
                 set_frame(&window, now, target);
                 let got = frame_of(&window).unwrap_or(target);
-                self.stuck.retain(|(w, _)| *w != window);
+                self.stuck.retain(|(w, ..)| *w != window);
                 if space.cleared(got).is_some() {
-                    self.stuck.push((window.clone(), got));
+                    self.stuck.push((window.clone(), got, tried + 1));
                 }
                 // Some apps answer before they have moved.
                 let to = if same(got, now) { target } else { got };
+                // Moved twice over, it still goes back to where it began.
+                let ours = self.moved.iter().find(|m| m.window == window && same(m.to, now));
+                let from = ours.map_or(now, |m| m.from);
                 self.moved.retain(|m| m.window != window);
-                self.moved.push(Moved { window, from: now, to });
+                self.moved.push(Moved { window, from, to });
             }
         }
     }
@@ -466,6 +497,14 @@ mod tests {
             let once = space(edge).cleared(full).unwrap();
             assert_eq!(space(edge).cleared(once), None, "{edge:?}");
         }
+    }
+
+    #[test]
+    fn a_window_that_will_not_narrow_is_moved_if_it_fits() {
+        let space = space(Edge::Right);
+        let right_half = window(735.0, 33.0, 735.0, 873.0);
+        assert_eq!(space.shifted(right_half), Some(window(639.0, 33.0, 735.0, 873.0)));
+        assert_eq!(space.shifted(window(0.0, 33.0, 1470.0, 873.0)), None);
     }
 
     #[test]
