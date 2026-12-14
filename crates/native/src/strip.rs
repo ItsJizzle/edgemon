@@ -103,7 +103,10 @@ pub fn view<'a>(scene: Scene<'a>, size: Size) -> Element<'a, Action> {
         let past = Some((scene.history, Instant::now()));
         let panels = panels(config, scene.offered, scene.reading, scene.playing, past);
         let grid = cards::grid(panels, cross, room, vertical);
-        let dial = |card| Action::Command(Command::Dial(card));
+        let dial = |card| match card {
+            Card::Clock => Action::Command(Command::ClockFormat),
+            card => Action::Command(Command::Dial(card)),
+        };
         cards::view(grid, look, scene.art, vertical, Action::Media, dial)
     };
 
@@ -445,6 +448,37 @@ mod tests {
             }
             assert_eq!(slide.at(began + Duration::from_secs(1)), (to, true));
         }
+    }
+
+    #[test]
+    fn clicking_the_clock_changes_its_hours() {
+        let config = Config { cards: vec![Card::Clock], ..Config::default() };
+        let all = styles(&config);
+        let history = History::default();
+        let time = edgemon_core::sensors::LocalTime { hour: 14, minute: 5, weekday: 1, day: 14, month: 12 };
+        let reading = Reading { time: Some(time), ..Reading::default() };
+        let scene = Scene {
+            config: &config,
+            look: &all[0],
+            themes: &all,
+            reading: &reading,
+            history: &history,
+            playing: None,
+            art: None,
+            menu: Menu::Closed,
+            menu_opened: Instant::now(),
+            fans: None,
+            offered: &Card::ALL,
+            can_reserve: false,
+            needs_access: false,
+        };
+        let size = Size::new(96.0, 600.0);
+        let strip = view(scene, size);
+        let mut screen = iced_test::Simulator::with_size(iced::Settings::default(), size, strip);
+        screen.point_at(iced::Point::new(48.0, 24.0));
+        screen.simulate(iced_test::simulator::click());
+        let said: Vec<Action> = screen.into_messages().collect();
+        assert!(matches!(said[..], [Action::Command(Command::ClockFormat)]), "{said:?}");
     }
 
     /// Draws whole strips as they are used, to judge the room between cards.

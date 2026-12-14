@@ -184,6 +184,7 @@ cd ~/projects/edgemon && ./scripts/run.sh native
 | Three-bar button > **Look** | A tile for each theme; click one to use it |
 | Click the **Wallpaper** tile, then a colour on your wallpaper | A colour loupe; after the click the strip takes that colour. **Main colour** picks again, **End colour** sets where the dials' gradient ends |
 | Click a dial | It steps to the next reading |
+| Click the clock | It switches between 14:05 and 2:05 pm, and stays that way |
 | Three-bar button > **Graphs** > **CPU: dial** | The CPU card becomes a line graph of the last minute, sliding left. It takes a few seconds to draw the first line |
 | Play something in Spotify or a browser | Title, artist and a picture on the music card |
 | The three buttons on the music card | Previous, play or pause, next |

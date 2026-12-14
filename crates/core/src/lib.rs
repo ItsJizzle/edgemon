@@ -54,6 +54,7 @@ Options (with EdgeMon already running, these control it):
   --theme         next theme
   --pick WHICH    wallpaper theme: pick its main or second colour
   --details       extra readings under the dials, on/off
+  --clock         the clock in 24 or 12 hours (or click it)
   --boost         fan boost on/off (needs CoolerControl set up)
   --fan-auto      boost by itself when hot, on/off
   --fan-restore   end a boost left on by a crash

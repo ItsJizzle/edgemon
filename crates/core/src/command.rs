@@ -17,6 +17,8 @@ pub enum Command {
     Dial(Card),
     /// Show the lines under the dials, or the dials alone.
     Details,
+    /// Switch the clock between 24 and 12 hours.
+    ClockFormat,
     /// Show or hide a card.
     ToggleCard(Card),
     /// Draw a card as a line graph, or go back to its dial or list.
@@ -52,6 +54,7 @@ impl Command {
             "cpu-dial" => Self::Dial(Card::Cpu),
             "gpu-dial" => Self::Dial(Card::Gpu),
             "details" => Self::Details,
+            "clock" => Self::ClockFormat,
             "card" => Self::ToggleCard(Card::parse(value?)?),
             "graph" => Self::Graph(
                 Card::parse(value?).filter(|card| Card::GRAPHABLE.contains(card))?,
@@ -83,6 +86,7 @@ impl Command {
             Self::NextScreen => "screen".into(),
             Self::Dial(card) => format!("dial {}", card.name()),
             Self::Details => "details".into(),
+            Self::ClockFormat => "clock".into(),
             Self::ToggleCard(card) => format!("card {}", card.name()),
             Self::Graph(card) => format!("graph {}", card.name()),
             Self::CardUp(card) => format!("card-up {}", card.name()),
@@ -119,6 +123,7 @@ mod tests {
             Command::NextScreen,
             Command::Dial(Card::Ram),
             Command::Details,
+            Command::ClockFormat,
             Command::ToggleCard(Card::Vram),
             Command::CardUp(Card::Processes),
             Command::Graph(Card::Network),

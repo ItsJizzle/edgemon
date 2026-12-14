@@ -152,6 +152,8 @@ enum Body {
     List(Vec<(String, String)>),
     Clock {
         time: String,
+        /// "am" or "pm" on a 12 hour clock.
+        half: Option<&'static str>,
         date: String,
     },
     /// Drawn by `media.rs`, which needs clickable buttons.
@@ -242,7 +244,9 @@ fn add(
     playing: Option<&Playing>,
 ) {
     match card {
-        Card::Clock => panels.extend(reading.time.map(clock_face)),
+        Card::Clock => {
+            panels.extend(reading.time.map(|time| clock_face(time, config.clock_12h)));
+        }
         Card::Media => panels.push(Panel {
             name: "Music".into(),
             card: None,
@@ -616,17 +620,25 @@ pub fn grid(panels: Vec<Panel>, cross: f32, room: f32, vertical: bool) -> Grid {
     Grid { lanes, scale: text * shrink, gap: GAP + AIR * text * shrink * given }
 }
 
-fn clock_face(time: LocalTime) -> Panel {
+fn clock_face(time: LocalTime, twelve: bool) -> Panel {
     const DAYS: [&str; 7] = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
     const MONTHS: [&str; 12] =
         ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
     let day = DAYS[usize::from(time.weekday) % 7];
     let month = MONTHS[usize::from(time.month.max(1) - 1) % 12];
+    let (hour, half) = match (twelve, time.hour) {
+        (false, hour) => (format!("{hour:02}"), None),
+        (true, hour) => {
+            let on_the_dial = if hour % 12 == 0 { 12 } else { hour % 12 };
+            (on_the_dial.to_string(), Some(if hour < 12 { "am" } else { "pm" }))
+        }
+    };
     let body = Body::Clock {
-        time: format!("{:02}:{:02}", time.hour, time.minute),
+        time: format!("{hour}:{:02}", time.minute),
+        half,
         date: format!("{day} {} {month}", time.day),
     };
-    Panel { name: "Clock".into(), body, card: None }
+    Panel { name: "Clock".into(), body, card: Some(Card::Clock) }
 }
 
 fn list(name: &str, rows: Vec<(String, String)>) -> Panel {
@@ -924,6 +936,32 @@ impl Pen<'_, '_> {
         self.centred(content, x, y, width, self.style.text, size);
     }
 
+    /// A 12 hour time with its small "am" or "pm", centred together. The two
+    /// meet at one point, one set to each side of it, so they cannot overlap.
+    fn twelve(&mut self, time: &str, half: &str, x: f32, y: f32, width: f32, k: f32) {
+        let (small, gap) = (11.0 * k, 2.0 * k);
+        let suffix = half.len() as f32 * small * LETTER;
+        // How wide the digits come out, as near as matters for centring.
+        let cyber = self.style.cyber;
+        let advance = |c: char| match c {
+            _ if cyber => 0.6,
+            ':' => 0.28,
+            _ => 0.58,
+        };
+        let ems: f32 = time.chars().map(advance).sum();
+        let big = (26.0 * k).min((width - gap - suffix) / ems.max(1.0));
+        let split = x + (ems * big - gap - suffix) / 2.0;
+        if self.style.cyber {
+            let shift = (big / 18.0).max(1.0);
+            let cyan = self.style.arc_from;
+            self.write(time, split - shift, y, GLITCH_RED, big, Align::Right);
+            self.write(time, split + shift, y + 0.5, cyan, big, Align::Right);
+        }
+        self.write(time, split, y, self.style.text, big, Align::Right);
+        let lower = y + (big - small) * 0.3;
+        self.write(half, split + gap, lower, self.style.dim, small, Align::Left);
+    }
+
     /// A gauge in the square of `side` whose left edge is `left` along.
     fn gauge(&mut self, left: f32, side: f32, fill: f32, k: f32) {
         let style = self.style;
@@ -1147,10 +1185,13 @@ impl Drawn<'_> {
                     pen.centred(text, width / 2.0, y, width, style.text, 11.0 * k);
                 }
             }
-            Body::Clock { time, date } => {
+            Body::Clock { time, half, date } => {
                 let middle = height / 2.0;
                 let x = width / 2.0;
-                pen.headline(time, x, middle - 7.0 * k, width - 6.0 * k, 26.0 * k);
+                match half {
+                    None => pen.headline(time, x, middle - 7.0 * k, width - 6.0 * k, 26.0 * k),
+                    Some(half) => pen.twelve(time, half, x, middle - 7.0 * k, width - 6.0 * k, k),
+                }
                 pen.centred(date, x, middle + 12.0 * k, width, style.dim, 11.0 * k);
             }
             Body::List(rows) => {
@@ -1474,13 +1515,68 @@ mod tests {
 
     #[test]
     fn the_clock_reads_like_a_clock() {
-        let time = LocalTime { hour: 9, minute: 5, weekday: 0, day: 3, month: 1 };
-        match clock_face(time).body {
-            Body::Clock { time, date } => {
-                assert_eq!((time.as_str(), date.as_str()), ("09:05", "Sun 3 Jan"));
+        let said = |hour, twelve| {
+            let time = LocalTime { hour, minute: 5, weekday: 0, day: 3, month: 1 };
+            let panel = clock_face(time, twelve);
+            assert_eq!(panel.card, Some(Card::Clock), "so a click reaches it");
+            match panel.body {
+                Body::Clock { time, half, date } => {
+                    assert_eq!(date, "Sun 3 Jan");
+                    (time, half)
+                }
+                _ => panic!("expected a clock"),
             }
-            _ => panic!("expected a clock"),
+        };
+        assert_eq!(said(9, false), ("09:05".into(), None));
+        assert_eq!(said(9, true), ("9:05".into(), Some("am")));
+        assert_eq!(said(0, true), ("12:05".into(), Some("am")));
+        assert_eq!(said(12, true), ("12:05".into(), Some("pm")));
+        assert_eq!(said(23, true), ("11:05".into(), Some("pm")));
+    }
+
+    /// Both clocks, narrow to wide, plain and cyberpunk. Run like `snapshots`.
+    #[test]
+    fn clock_snapshots() {
+        let Some(folder) = std::env::var_os("EDGEMON_SNAPSHOTS") else {
+            return;
+        };
+        let styles: Vec<Style> = edgemon_core::theme::all().iter().map(Style::new).collect();
+        let plain = &styles[0];
+        let cyber = styles.iter().find(|s| s.cyber).expect("a cyberpunk theme");
+        let mut strips: Vec<Element<'_, ()>> = Vec::new();
+        for style in [plain, cyber] {
+            for (hour, twelve) in [(14, false), (14, true), (0, true)] {
+                for width in [72.0, 96.0, 160.0] {
+                    let time = LocalTime { hour, minute: 5, weekday: 1, day: 14, month: 12 };
+                    let cards = vec![clock_face(time, twelve)];
+                    let grid = grid(cards, width - 8.0, 200.0, true);
+                    let background = style.background;
+                    let cards: Element<'_, ()> = view(grid, style, None, true, |_| (), |_| ());
+                    strips.push(
+                        iced::widget::container(cards)
+                            .padding(4)
+                            .width(width)
+                            .height(120.0)
+                            .style(move |_| background.into())
+                            .into(),
+                    );
+                }
+            }
         }
+        let rows = strips.into_iter().fold(Vec::<Vec<Element<'_, ()>>>::new(), |mut rows, one| {
+            match rows.last_mut() {
+                Some(row) if row.len() < 3 => row.push(one),
+                _ => rows.push(vec![one]),
+            }
+            rows
+        });
+        let rows = rows.into_iter().map(|row| Row::with_children(row).spacing(10).into());
+        let page: Element<'_, ()> = Column::with_children(rows).spacing(10).into();
+        let size = Size::new(348.0, 780.0);
+        let mut screen = iced_test::Simulator::with_size(iced::Settings::default(), size, page);
+        let shot = screen.snapshot(&Theme::Dark).expect("drawing");
+        let file = std::path::Path::new(&folder).join("clock.png");
+        assert!(shot.matches_image(file).expect("saving"));
     }
 
     /// The whole strip as the app lays it out.

@@ -171,6 +171,8 @@ pub struct Config {
     pub disk_dial: Dial,
     /// Lines of extra readings on the dial cards. Off shows the dials alone.
     pub details: bool,
+    /// The clock says `2:05 pm` rather than `14:05`.
+    pub clock_12h: bool,
     /// How long the Boost button lasts.
     pub boost_minutes: u64,
     /// Boost by itself while the CPU or GPU is hot.
@@ -234,6 +236,7 @@ impl Default for Config {
             cpu_dial: Dial::default(),
             gpu_dial: Dial::default(),
             details: true,
+            clock_12h: false,
             ram_dial: Dial::Load,
             vram_dial: Dial::Load,
             disk_dial: Dial::Load,

@@ -113,6 +113,7 @@ impl Controller {
                 self.config.monitor = Some(screens[next].clone());
             }
             Command::Details => self.config.details = !self.config.details,
+            Command::ClockFormat => self.config.clock_12h = !self.config.clock_12h,
             Command::FanAuto => self.config.fan_auto = !self.config.fan_auto,
             Command::ToggleCard(card) => {
                 let cards = &mut self.config.cards;
@@ -157,6 +158,7 @@ impl Controller {
         if matches!(
             command,
             Command::Details
+                | Command::ClockFormat
                 | Command::FanAuto
                 | Command::ToggleCard(_)
                 | Command::Graph(_)
