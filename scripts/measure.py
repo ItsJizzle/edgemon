@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Memory and CPU used by a running EdgeMon, counting every process it started.
 
-Usage: python3 scripts/measure.py native|tauri [seconds]
+Usage: python3 scripts/measure.py native [seconds]
 
 Memory is PSS: shared libraries are split between the programs using them, so
 adding up several processes does not count anything twice. CPU is a share of the
@@ -66,7 +66,10 @@ def measure(variant, seconds, ticks_per_second, cores, sleep=time.sleep, clock=t
     while True:
         sleep(min(5, max(seconds - (clock() - start), 0)))
         total = 0
-        for pid in tree(name):
+        running = tree(name)
+        if not running:
+            return {"exited": True}
+        for pid in running:
             if info := stat(pid):
                 used += info[1] - last.get(pid, info[1])
                 last[pid] = info[1]
@@ -108,7 +111,7 @@ def report(variant, result):
 
 
 def main():
-    if len(sys.argv) < 2 or sys.argv[1] not in ("native", "tauri"):
+    if len(sys.argv) < 2 or sys.argv[1] != "native":
         sys.exit(__doc__)
     variant = sys.argv[1]
     seconds = float(sys.argv[2]) if len(sys.argv) > 2 else 60
@@ -116,6 +119,8 @@ def main():
     result = measure(variant, seconds, os.sysconf("SC_CLK_TCK"), os.cpu_count())
     if result is None:
         sys.exit(f"EdgeMon {variant} is not running.")
+    if result.get("exited"):
+        sys.exit(f"EdgeMon {variant} closed during the measurement. No result; start it and try again.")
     report(variant, result)
 
 

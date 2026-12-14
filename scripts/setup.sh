@@ -21,8 +21,7 @@ if ! distrobox list --no-color | awk -F'|' '{gsub(/ /, "", $2); print $2}' | gre
 fi
 
 distrobox enter "$BOX" -- sudo dnf install -y \
-  git gh gcc rust cargo pkgconf-pkg-config nodejs npm \
-  gtk3-devel webkit2gtk4.1-devel gtk-layer-shell-devel \
-  wayland-devel libxkbcommon-devel openssl-devel librsvg2-devel
+  git gh gcc rust cargo pkgconf-pkg-config \
+  wayland-devel libxkbcommon-devel
 
 echo "Tools are ready. Next: ./scripts/build.sh"

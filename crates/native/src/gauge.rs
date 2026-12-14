@@ -1,4 +1,4 @@
-//! The one arc gauge. Colours and shape match the Tauri build.
+//! The one arc gauge.
 
 use std::f32::consts::PI;
 

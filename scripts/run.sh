@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Usage: ./scripts/run.sh native|tauri [--toggle | --dock left | --help ...]
+# Usage: ./scripts/run.sh native [--toggle | --dock left | --help ...]
 set -euo pipefail
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
@@ -11,15 +11,14 @@ fi
 
 case "${1:-}" in
   native) app_id=app.edgemon.Native ;;
-  tauri) app_id=app.edgemon.Tauri ;;
-  *) echo "Usage: ./scripts/run.sh native|tauri [options]" >&2; exit 2 ;;
+  *) echo "Usage: ./scripts/run.sh native [options]" >&2; exit 2 ;;
 esac
 variant="$1"
 shift
 
 binary="$root/target/release/edgemon-$variant"
 if [ ! -x "$binary" ]; then
-  echo "Not built yet. Run: ./scripts/build.sh $variant" >&2
+  echo "Not built yet. Run: ./scripts/build.sh" >&2
   exit 1
 fi
 
@@ -31,7 +30,7 @@ cat > "$entries/$app_id.desktop" <<EOF
 Type=Application
 Name=EdgeMon ($variant)
 Exec="$root/scripts/run.sh" $variant
-Icon=$root/app-tauri/src-tauri/icons/icon.png
+Icon=$root/assets/icon.png
 Categories=System;Monitor;
 EOF
 

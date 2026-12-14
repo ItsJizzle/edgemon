@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Usage: ./scripts/build.sh [native|tauri]   (no word means both)
+# Usage: ./scripts/build.sh
 set -euo pipefail
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
@@ -15,13 +15,6 @@ if [ ! -f /run/.containerenv ]; then
 fi
 
 cd "$root"
-which="${1:-both}"
+cargo build --release -p edgemon-native
 
-if [ "$which" = native ] || [ "$which" = both ]; then
-  cargo build --release -p edgemon-native
-fi
-if [ "$which" = tauri ] || [ "$which" = both ]; then
-  (cd app-tauri && npm install && npm run tauri build -- --no-bundle)
-fi
-
-echo "Built. Start one with: ./scripts/run.sh native   (or tauri)"
+echo "Built. Start it with: ./scripts/run.sh native"
