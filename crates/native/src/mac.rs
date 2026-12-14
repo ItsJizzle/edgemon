@@ -17,12 +17,12 @@ use futures::{Stream, StreamExt};
 use global_hotkey::hotkey::{Code, HotKey, Modifiers};
 use global_hotkey::{GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState};
 use iced::widget::{container, image, responsive};
-use iced::{window, Element, Length, Point, Size, Subscription, Task};
+use iced::{window, Element, Length, Size, Subscription, Task};
 
 use crate::appkit::{self, Place};
-use crate::cards::{Pointer, Style};
+use crate::cards::Style;
 use crate::room::{self, Rect, Room, Space};
-use crate::strip::{self, Action, Hold, Menu, Scene};
+use crate::strip::{self, Action, Menu, Scene};
 
 const VARIANT: &str = "native";
 const APP_ID: &str = "app.edgemon.Native";
@@ -51,12 +51,7 @@ enum Message {
     Command(Command),
     Playing(Option<Playing>),
     Media(Control),
-    Card(Pointer),
-    /// A card has been held long enough to pick up.
-    Lift,
-    /// The pointer moved while a card was held.
-    Moved(Point),
-    Release,
+    MoveCard(Card, Card),
     Theme(String),
     /// The colour picker answered; `true` is the second colour.
     Picked(bool, Option<Rgb>),
@@ -76,7 +71,7 @@ impl From<Action> for Message {
             Action::Menu(page) => Self::Menu(page),
             Action::Command(command) => Self::Command(command),
             Action::Media(control) => Self::Media(control),
-            Action::Card(pointer) => Self::Card(pointer),
+            Action::MoveCard(card, onto) => Self::MoveCard(card, onto),
             Action::Theme(id) => Self::Theme(id),
         }
     }
@@ -91,8 +86,6 @@ struct App {
     graph_frame: Duration,
     menu: Menu,
     menu_opened: Instant,
-    /// The card being pressed or dragged.
-    hold: Option<Hold>,
     window: Option<window::Id>,
     /// The window is open but still see-through, waiting to slide on.
     unseen: bool,
@@ -194,7 +187,6 @@ impl App {
             graph_frame: crate::graph::CALM,
             menu: Menu::Closed,
             menu_opened: Instant::now(),
-            hold: None,
             window: None,
             unseen: false,
             placed: false,
@@ -343,7 +335,6 @@ impl App {
     }
 
     fn close(&mut self) -> Task<Message> {
-        self.hold = None;
         match self.window.take() {
             Some(id) => window::close(id),
             None => Task::none(),
@@ -404,32 +395,7 @@ impl App {
                 }
                 None => {}
             },
-            Message::Card(Pointer::Press(card)) => self.hold = Some(Hold::new(card)),
-            Message::Card(Pointer::Over(card)) => {
-                if let Some((card, onto)) = self.hold.as_mut().and_then(|hold| hold.over(card)) {
-                    self.controller.move_card(card, onto);
-                }
-            }
-            Message::Card(Pointer::Out(card)) => {
-                if let Some(hold) = &mut self.hold {
-                    hold.out(card);
-                }
-            }
-            Message::Lift => {
-                if let Some(hold) = &mut self.hold {
-                    hold.lift();
-                }
-            }
-            Message::Moved(to) => {
-                if let Some(hold) = &mut self.hold {
-                    hold.moved(to);
-                }
-            }
-            Message::Release => {
-                if let Some(command) = self.hold.take().and_then(|hold| hold.click()) {
-                    return Task::done(Message::Command(command));
-                }
-            }
+            Message::MoveCard(card, onto) => self.controller.move_card(card, onto),
             Message::Theme(id) => self.controller.set_theme(&id),
             Message::Picked(second, colour) => {
                 if let Some(colour) = colour {
@@ -507,18 +473,6 @@ impl App {
         if self.unseen && self.placed {
             all.push(iced::time::every(Duration::from_millis(30)).map(|_| Message::Appear));
         }
-        // A release is always listened for: a tap can end before anything else.
-        all.push(iced::event::listen_with(|event, _, _| {
-            strip::released(&event).then_some(Message::Release)
-        }));
-        if let Some(hold) = &self.hold {
-            all.push(iced::event::listen_with(|event, _, _| {
-                strip::pointer(&event).map(Message::Moved)
-            }));
-            if hold.waiting() {
-                all.push(iced::time::every(strip::HOLD).map(|_| Message::Lift));
-            }
-        }
         // Hidden means no timer, so no readings and no redraws.
         if self.window.is_some() {
             all.push(iced::time::every(Duration::from_secs(1)).map(|_| Message::Tick));
@@ -550,7 +504,6 @@ impl App {
             offered: &Card::ALL,
             can_reserve: true,
             needs_access: self.controller.config.reserve && !self.trusted,
-            held: self.hold.map(|hold| hold.held()),
         }
     }
 }

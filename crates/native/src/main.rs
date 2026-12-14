@@ -13,6 +13,8 @@ mod icons;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod media;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
+mod shelf;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 mod strip;
 
 #[cfg(target_os = "linux")]

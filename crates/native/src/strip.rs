@@ -11,7 +11,7 @@ use edgemon_core::sensors::Reading;
 use edgemon_core::theme::{self, WALLPAPER};
 use edgemon_core::{Command, Controller, Edge};
 use iced::widget::{container, image, Column, Row};
-use iced::{mouse, touch, Alignment, Element, Length, Point, Size};
+use iced::{Alignment, Element, Length, Size};
 
 use crate::graph;
 use crate::cards::{self, Style, GAP};
@@ -34,105 +34,14 @@ pub enum Menu {
     Window,
 }
 
-/// How long a card is held before it is picked up.
-pub const HOLD: Duration = Duration::from_millis(300);
-/// How far the pointer travels after one swap before there can be another, so
-/// cards settling under a still pointer do not swap for ever.
-const TRAVEL: f32 = 6.0;
-
-/// A press on a card: a click if let go soon, a drag if held.
-#[derive(Debug, Clone, Copy)]
-pub struct Hold {
-    card: Card,
-    lifted: bool,
-    /// The pointer left before the card was picked up: neither click nor drag.
-    gone: bool,
-    /// The card last swapped with, so staying on it does not swap back.
-    last: Option<Card>,
-    at: Point,
-    swapped_at: Option<Point>,
-}
-
-impl Hold {
-    pub fn new(card: Card) -> Self {
-        let at = Point::ORIGIN;
-        Self { card, lifted: false, gone: false, last: None, at, swapped_at: None }
-    }
-
-    /// The card, and whether it has been picked up.
-    pub fn held(&self) -> (Card, bool) {
-        (self.card, self.lifted)
-    }
-
-    /// Still to be picked up, so the clock is running.
-    pub fn waiting(&self) -> bool {
-        !self.lifted && !self.gone
-    }
-
-    pub fn lift(&mut self) {
-        self.lifted = !self.gone;
-    }
-
-    pub fn moved(&mut self, to: Point) {
-        self.at = to;
-    }
-
-    /// The pointer is over a card. Answers with the dragged card and the one
-    /// whose place it should take.
-    pub fn over(&mut self, card: Card) -> Option<(Card, Card)> {
-        if card == self.card {
-            self.last = None;
-            return None;
-        }
-        let settled = self.swapped_at.is_none_or(|from| from.distance(self.at) >= TRAVEL);
-        if !self.lifted || self.last == Some(card) || !settled {
-            return None;
-        }
-        self.last = Some(card);
-        self.swapped_at = Some(self.at);
-        Some((self.card, card))
-    }
-
-    pub fn out(&mut self, card: Card) {
-        if !self.lifted && card == self.card {
-            self.gone = true;
-        }
-    }
-
-    /// Let go: what a plain click on the card does.
-    pub fn click(&self) -> Option<Command> {
-        self.waiting().then_some(match self.card {
-            Card::Clock => Command::ClockFormat,
-            card => Command::Dial(card),
-        })
-    }
-}
-
-/// The left button (or a finger) came up, wherever that was.
-pub fn released(event: &iced::Event) -> bool {
-    matches!(
-        event,
-        iced::Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left))
-            | iced::Event::Touch(touch::Event::FingerLifted { .. })
-    )
-}
-
-/// Where the pointer has got to, if this is it moving.
-pub fn pointer(event: &iced::Event) -> Option<Point> {
-    match event {
-        iced::Event::Mouse(mouse::Event::CursorMoved { position }) => Some(*position),
-        iced::Event::Touch(touch::Event::FingerMoved { position, .. }) => Some(*position),
-        _ => None,
-    }
-}
-
 /// Something pressed on the strip.
 #[derive(Debug, Clone)]
 pub enum Action {
     Menu(Menu),
     Command(Command),
     Media(Control),
-    Card(cards::Pointer),
+    /// A card was dragged onto another.
+    MoveCard(Card, Card),
     /// A theme tile was pressed.
     Theme(String),
 }
@@ -158,8 +67,6 @@ pub struct Scene<'a> {
     pub can_reserve: bool,
     /// That is switched on, but the system has not allowed it yet (macOS).
     pub needs_access: bool,
-    /// The card being pressed, and whether it has been picked up.
-    pub held: Option<(Card, bool)>,
 }
 
 /// The cards (or the menu), with the fan and menu buttons pinned at the end.
@@ -198,7 +105,11 @@ pub fn view<'a>(scene: Scene<'a>, size: Size) -> Element<'a, Action> {
         let past = Some((scene.history, Instant::now()));
         let panels = panels(config, scene.offered, scene.reading, scene.playing, past);
         let grid = cards::grid(panels, cross, room, vertical);
-        cards::view(grid, look, scene.art, vertical, scene.held, Action::Media, Action::Card)
+        let dial = |card| match card {
+            Card::Clock => Action::Command(Command::ClockFormat),
+            card => Action::Command(Command::Dial(card)),
+        };
+        cards::view(grid, look, scene.art, vertical, Action::Media, Action::MoveCard, dial)
     };
 
     let body = container(body).width(Length::Fill).height(Length::Fill);
@@ -522,7 +433,7 @@ fn dial_label(card: Card, dial: Dial) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::cards::Pointer;
+    use iced::{mouse, Point};
     use iced::widget::responsive;
     use iced::Theme;
 
@@ -542,96 +453,62 @@ mod tests {
         }
     }
 
+    /// Presses, frames and moves on the drawn strip.
     #[test]
-    fn a_short_press_clicks_and_a_long_one_drags() {
-        let mut hold = Hold::new(Card::Cpu);
-        assert_eq!(hold.click(), Some(Command::Dial(Card::Cpu)));
-        assert_eq!(hold.over(Card::Gpu), None, "not picked up yet");
-        hold.lift();
-        assert_eq!(hold.click(), None, "a drag is not a click");
-        assert_eq!(hold.over(Card::Gpu), Some((Card::Cpu, Card::Gpu)));
-        assert_eq!(hold.over(Card::Gpu), None, "once");
-        // Cards moving under a pointer that has not.
-        assert_eq!(hold.over(Card::Ram), None);
-        hold.moved(Point::new(0.0, 20.0));
-        assert_eq!(hold.over(Card::Ram), Some((Card::Cpu, Card::Ram)));
-
-        let mut left = Hold::new(Card::Cpu);
-        left.out(Card::Cpu);
-        left.lift();
-        assert_eq!((left.click(), left.held()), (None, (Card::Cpu, false)));
-    }
-
-    /// Presses and moves on the drawn strip, through to the new order.
-    #[test]
-    fn dragging_a_card_onto_another_reorders_them() {
-        let mut config = Config {
-            cards: vec![Card::Cpu, Card::Gpu, Card::Ram],
-            ..Config::default()
-        };
+    fn a_held_card_dragged_down_the_strip_asks_to_move() {
+        let config = Config { cards: vec![Card::Cpu, Card::Gpu, Card::Ram], ..Config::default() };
         let all = styles(&config);
         let history = History::default();
         let mut sensors = edgemon_core::sensors::Mock::default();
         let reading = edgemon_core::sensors::Sensors::read(&mut sensors, false);
         let size = Size::new(96.0, 800.0);
-        // Where each card sits, found by pressing down the strip.
-        let said = |config: &Config, held, y: f32, press: bool| -> Vec<Action> {
-            let scene = Scene {
-                config,
-                look: &all[0],
-                themes: &all,
-                reading: &reading,
-                history: &history,
-                playing: None,
-                art: None,
-                menu: Menu::Closed,
-                menu_opened: Instant::now(),
-                fans: None,
-                offered: &Card::ALL,
-                can_reserve: false,
-                needs_access: false,
-                held,
-            };
-            let strip = view(scene, size);
-            let mut screen =
-                iced_test::Simulator::with_size(iced::Settings::default(), size, strip);
-            let at = Point::new(48.0, y);
-            screen.point_at(at);
-            if press {
-                screen.simulate(iced_test::simulator::click());
-            } else {
-                screen.simulate([iced::Event::Mouse(mouse::Event::CursorMoved { position: at })]);
-            }
-            screen.into_messages().collect()
+        let scene = Scene {
+            config: &config,
+            look: &all[0],
+            themes: &all,
+            reading: &reading,
+            history: &history,
+            playing: None,
+            art: None,
+            menu: Menu::Closed,
+            menu_opened: Instant::now(),
+            fans: None,
+            offered: &Card::ALL,
+            can_reserve: false,
+            needs_access: false,
         };
-        let middle = |config: &Config, wanted: Card| -> f32 {
-            let rows: Vec<f32> = (0..800)
-                .step_by(8)
-                .map(|y| y as f32)
-                .filter(|y| {
-                    matches!(said(config, None, *y, true)[..],
-                        [Action::Card(Pointer::Press(card))] if card == wanted)
-                })
-                .collect();
-            rows[rows.len() / 2]
+        let mut screen =
+            iced_test::Simulator::with_size(iced::Settings::default(), size, view(scene, size));
+        let start = Instant::now();
+        let frame = |ms| {
+            let at = start + Duration::from_millis(ms);
+            iced::Event::Window(iced::window::Event::RedrawRequested(at))
         };
-        let (cpu, ram) = (middle(&config, Card::Cpu), middle(&config, Card::Ram));
-        assert!(cpu < ram);
-
-        let mut hold = Hold::new(Card::Cpu);
-        hold.lift();
-        let messages = said(&config, Some(hold.held()), ram, false);
-        for message in messages {
-            if let Action::Card(Pointer::Over(card)) = message {
-                if let Some((card, onto)) = hold.over(card) {
-                    let from = config.cards.iter().position(|c| *c == card).unwrap();
-                    let to = config.cards.iter().position(|c| *c == onto).unwrap();
-                    let card = config.cards.remove(from);
-                    config.cards.insert(to, card);
-                }
-            }
+        let press = iced::Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left));
+        let lift = iced::Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left));
+        let to = |y| {
+            let position = Point::new(48.0, y);
+            iced::Event::Mouse(mouse::Event::CursorMoved { position })
+        };
+        // The first card, near its top.
+        screen.point_at(Point::new(48.0, 40.0));
+        screen.simulate([press, frame(0), frame(150)]);
+        screen.simulate([frame(320), frame(340), frame(360)]);
+        screen.point_at(Point::new(48.0, 200.0));
+        screen.simulate([to(200.0), frame(380)]);
+        // Carried, as it looks: `EDGEMON_SNAPSHOTS=/folder`.
+        if let Some(folder) = std::env::var_os("EDGEMON_SNAPSHOTS") {
+            screen.simulate((400..900).step_by(16).map(frame));
+            let file = std::path::Path::new(&folder).join("carried.png");
+            let shot = screen.snapshot(&iced::Theme::Dark).unwrap();
+            assert!(shot.matches_image(file).unwrap());
         }
-        assert_eq!(config.cards, [Card::Gpu, Card::Ram, Card::Cpu]);
+        screen.simulate([lift]);
+        let said: Vec<Action> = screen.into_messages().collect();
+        assert!(
+            matches!(said[..], [Action::MoveCard(Card::Cpu, Card::Gpu), ..]),
+            "{said:?}"
+        );
     }
 
     #[test]
@@ -655,7 +532,6 @@ mod tests {
             offered: &Card::ALL,
             can_reserve: false,
             needs_access: false,
-            held: None,
         };
         let size = Size::new(96.0, 600.0);
         let strip = view(scene, size);
@@ -663,11 +539,7 @@ mod tests {
         screen.point_at(iced::Point::new(48.0, 24.0));
         screen.simulate(iced_test::simulator::click());
         let said: Vec<Action> = screen.into_messages().collect();
-        assert!(
-            matches!(said[..], [Action::Card(Pointer::Press(Card::Clock))]),
-            "{said:?}"
-        );
-        assert_eq!(Hold::new(Card::Clock).click(), Some(Command::ClockFormat));
+        assert!(matches!(said[..], [Action::Command(Command::ClockFormat)]), "{said:?}");
     }
 
     /// Draws whole strips as they are used, to judge the room between cards.
@@ -735,7 +607,6 @@ mod tests {
                         offered: &Card::ALL,
                         can_reserve: false,
                         needs_access: false,
-                        held: None,
                     };
                     view(scene, size)
                 });
@@ -800,7 +671,6 @@ mod tests {
                         offered: &Card::ALL,
                         can_reserve: false,
                         needs_access: false,
-                        held: None,
                     };
                     view(scene, size)
                 });

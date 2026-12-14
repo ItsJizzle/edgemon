@@ -13,11 +13,11 @@ use edgemon_core::sensors::{Disk, LocalTime, Memory, Processor, Reading};
 use edgemon_core::theme::{Rgb, Theme as ThemeFile};
 use iced::widget::canvas;
 use iced::widget::image::Handle;
-use iced::widget::{mouse_area, Column, Row};
 use iced::widget::text::Alignment as Align;
 use iced::{alignment, mouse, Color, Element, Font, Length, Point, Radians, Rectangle, Renderer, Size, Theme};
 
 use crate::graph::{self, Plot, Trace, DELAY};
+use crate::shelf::{Shelf, Slot};
 use crate::media::{self, Song};
 
 /// A theme file turned into what drawing needs.
@@ -166,15 +166,6 @@ pub struct Panel {
     body: Body,
     /// The card it was made from, for clicking and dragging it.
     card: Option<Card>,
-}
-
-/// What the pointer did to a card.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Pointer {
-    Press(Card),
-    /// Over it, or away from it, while another press is being followed.
-    Over(Card),
-    Out(Card),
 }
 
 impl Panel {
@@ -851,81 +842,79 @@ fn fitted(content: &str, width: f32, wanted: f32) -> f32 {
     wanted.min(width / (letters * LETTER))
 }
 
-/// One card as a widget.
 fn card<'a, M: Clone + 'a>(
     cell: Cell,
     scale: f32,
     style: &'a Style,
     art: Option<&Handle>,
-    held: Option<(Card, bool)>,
     on_press: impl Fn(Control) -> M,
-    on_card: impl Fn(Pointer) -> M + 'a,
 ) -> Element<'a, M> {
     let Cell { panel, width, height } = cell;
-    let of = panel.card;
-    let lifted = of.is_some_and(|card| held == Some((card, true)));
-    let shown: Element<'a, M> = match &panel.body {
-        Body::Media(song) => {
-            // Bigger words than this only cut song titles off sooner.
-            let words = scale.min(1.35);
-            media::view(song.as_ref(), art, style, words, (width, height), lifted, on_press)
-        }
-        _ => canvas(Drawn { panel, scale, style, lifted })
-            .width(Length::Fixed(width))
-            .height(Length::Fixed(height))
-            .into(),
-    };
-    let Some(card) = of else {
-        return shown;
-    };
-    let mut area = mouse_area(shown).on_press(on_card(Pointer::Press(card)));
-    // The rest only while a card is held, so merely passing over says nothing.
-    if let Some((_, carried)) = held {
-        area = area
-            .on_enter(on_card(Pointer::Over(card)))
-            .on_exit(on_card(Pointer::Out(card)));
-        if carried {
-            area = area
-                .interaction(mouse::Interaction::Grabbing)
-                .on_move(move |_| on_card(Pointer::Over(card)));
-        }
+    if let Body::Media(song) = &panel.body {
+        // Bigger words than this only cut song titles off sooner.
+        let words = scale.min(1.35);
+        return media::view(song.as_ref(), art, style, words, (width, height), on_press);
     }
-    area.into()
+    canvas(Drawn { panel, scale, style })
+        .width(Length::Fixed(width))
+        .height(Length::Fixed(height))
+        .into()
 }
 
-/// All the cards in their grid.
+/// All the cards in their grid, where they can be clicked and dragged about.
 pub fn view<'a, M: Clone + 'a>(
     grid: Grid,
     style: &'a Style,
     art: Option<&Handle>,
     vertical: bool,
-    held: Option<(Card, bool)>,
     on_press: impl Fn(Control) -> M + Clone,
-    on_card: impl Fn(Pointer) -> M + Clone + 'a,
+    on_move: impl Fn(Card, Card) -> M + 'a,
+    on_tap: impl Fn(Card) -> M + 'a,
 ) -> Element<'a, M> {
     let (scale, gap) = (grid.scale, grid.gap);
-    let lanes = grid.lanes.into_iter().map(|lane| {
-        let cards = lane
-            .into_iter()
-            .map(|cell| card(cell, scale, style, art, held, on_press.clone(), on_card.clone()));
-        if vertical {
-            Row::with_children(cards).spacing(GAP).into()
-        } else {
-            Column::with_children(cards).spacing(GAP).into()
+    let (mut slots, mut cards) = (Vec::new(), Vec::new());
+    let (mut along, mut across) = (0.0_f32, 0.0_f32);
+    for (index, lane) in grid.lanes.into_iter().enumerate() {
+        if index > 0 {
+            along += gap;
         }
-    });
-    if vertical {
-        Column::with_children(lanes).spacing(gap).into()
-    } else {
-        Row::with_children(lanes).spacing(gap).into()
+        let (mut side, mut long) = (0.0_f32, 0.0_f32);
+        for (place, cell) in lane.into_iter().enumerate() {
+            if place > 0 {
+                side += GAP;
+            }
+            let size = Size::new(cell.width, cell.height);
+            let at = if vertical { Point::new(side, along) } else { Point::new(along, side) };
+            let (wide, deep) =
+                if vertical { (size.width, size.height) } else { (size.height, size.width) };
+            side += wide;
+            long = long.max(deep);
+            if let Some(of) = cell.panel.card {
+                let earlier = slots.iter().filter(|slot: &&Slot| slot.key.0 == of).count();
+                slots.push(Slot { key: (of, earlier), at: Rectangle::new(at, size) });
+                cards.push(card(cell, scale, style, art, on_press.clone()));
+            }
+        }
+        along += long;
+        across = across.max(side);
     }
+    let size = if vertical { Size::new(across, along) } else { Size::new(along, across) };
+    Element::new(Shelf {
+        slots,
+        cards,
+        size,
+        vertical,
+        corner: style.corner * scale,
+        outline: 2.0 * scale.max(1.0),
+        accent: style.arc_from,
+        on_move: Box::new(on_move),
+        on_tap: Box::new(on_tap),
+    })
 }
 
 /// A panel drawn in a theme at `scale` of its full size.
 pub struct Drawn<'a> {
     pub panel: Panel,
-    /// Picked up to be dragged: outlined.
-    pub lifted: bool,
     pub scale: f32,
     pub style: &'a Style,
 }
@@ -1111,8 +1100,7 @@ impl<Message> canvas::Program<Message> for Drawn<'_> {
         bounds: Rectangle,
         _cursor: mouse::Cursor,
     ) -> Vec<canvas::Geometry> {
-        let face =
-            format!("{:?} {} {} {}", self.style, self.scale, self.lifted, self.panel.face());
+        let face = format!("{:?} {} {}", self.style, self.scale, self.panel.face());
         if *kept.face.borrow() != face {
             kept.cache.clear();
             *kept.face.borrow_mut() = face;
@@ -1154,15 +1142,6 @@ impl Drawn<'_> {
                 (style.corner * k).into(),
             );
             frame.fill(&shape, style.panel);
-        }
-        if self.lifted {
-            let inside = canvas::Path::rounded_rectangle(
-                Point::new(k, k),
-                Size::new(card_width - 2.0 * k, card_height - 2.0 * k),
-                (style.corner * k).into(),
-            );
-            let line = canvas::Stroke::default().with_width(2.0 * k).with_color(style.arc_from);
-            frame.stroke(&inside, line);
         }
 
         let width = (card_width - 2.0 * pad).max(1.0);
@@ -1408,6 +1387,7 @@ fn cyber_panel(frame: &mut canvas::Frame, style: &Style, width: f32, height: f32
 #[cfg(test)]
 mod tests {
     use super::*;
+    use iced::widget::{Column, Row};
     use crate::controls::{self, FanButtons, Item};
     use edgemon_core::sensors::{Mock, Sensors};
 
@@ -1593,7 +1573,7 @@ mod tests {
                     let cards = vec![clock_face(time, twelve)];
                     let grid = grid(cards, width - 8.0, 200.0, true);
                     let background = style.background;
-                    let cards: Element<'_, ()> = view(grid, style, None, true, None, |_| (), |_| ());
+                    let cards: Element<'_, ()> = view(grid, style, None, true, |_| (), |_, _| (), |_| ());
                     strips.push(
                         iced::widget::container(cards)
                             .padding(4)
@@ -1644,7 +1624,7 @@ mod tests {
                 .map(|label| Item { label: label.into(), on: true, message: (), extra: None });
             controls::menu(style, items.into(), 10_000.0, (cross, room), vertical, 1.0)
         } else {
-            view(grid(all(reading), cross, room, vertical), style, art, vertical, None, |_| (), |_| ())
+            view(grid(all(reading), cross, room, vertical), style, art, vertical, |_| (), |_, _| (), |_| ())
         };
         let body = iced::widget::container(body);
         let background = style.background;
@@ -1700,7 +1680,7 @@ mod tests {
             let (cross, room) = (width - 8.0, 792.0 - controls::bar_length(false, true) - GAP);
             let panels = panels(&reading, &config, Some(&song), None);
             let cards =
-                view::<()>(grid(panels, cross, room, true), &styles[1], art, true, None, |_| (), |_| ());
+                view::<()>(grid(panels, cross, room, true), &styles[1], art, true, |_| (), |_, _| (), |_| ());
             let background = styles[1].background;
             iced::widget::container(cards)
                 .padding(4)
@@ -1825,7 +1805,7 @@ mod tests {
                 let grid = grid(cards, width - 8.0, 292.0, true);
                 let background = styles[0].background;
                 let cards: Element<'_, ()> =
-                    view(grid, &styles[0], None, true, None, |_| (), |_| ());
+                    view(grid, &styles[0], None, true, |_| (), |_, _| (), |_| ());
                 strips.push(
                     iced::widget::container(cards)
                         .padding(4)
@@ -1879,7 +1859,7 @@ mod tests {
             let grid = grid(cards, width - 8.0, 792.0, true);
             assert!(grid.length(true) <= 792.5);
             let background = style.background;
-            let cards: Element<'a, ()> = view(grid, style, None, true, None, |_| (), |_| ());
+            let cards: Element<'a, ()> = view(grid, style, None, true, |_| (), |_, _| (), |_| ());
             iced::widget::container(cards)
                 .padding(4)
                 .width(width)
