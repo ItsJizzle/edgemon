@@ -15,7 +15,7 @@ use futures::channel::mpsc::{unbounded, UnboundedReceiver};
 use futures::channel::oneshot;
 use futures::{Stream, StreamExt};
 use iced::widget::{container, image, responsive};
-use iced::{window, Color, Element, Length, Subscription, Task};
+use iced::{window, Color, Element, Length, Point, Subscription, Task};
 use iced_exwlshell::actions::IcedXdgWindowSettings;
 use iced_exwlshell::daemon;
 use iced_exwlshell::reexport::{
@@ -26,8 +26,8 @@ use iced_exwlshell::settings::{ExWlSettings, LayerShellSettings, StartMode};
 use iced_exwlshell::to_layer_message;
 use iced_wayland_subscriber::shell::{self, ShellEvent, ShellReceiver};
 
-use crate::cards::Style;
-use crate::strip::{self, Action, Menu, Scene, Slide};
+use crate::cards::{Pointer, Style};
+use crate::strip::{self, Action, Hold, Menu, Scene, Slide};
 
 const VARIANT: &str = "native";
 const APP_ID: &str = "app.edgemon.Native";
@@ -67,6 +67,12 @@ enum Message {
     Command(Command),
     Playing(Option<Playing>),
     Media(Control),
+    Card(Pointer),
+    /// A card has been held long enough to pick up.
+    Lift,
+    /// The pointer moved while a card was held.
+    Moved(Point),
+    Release,
     Theme(String),
     /// The colour picker answered; `true` is the second colour.
     Picked(bool, Option<Rgb>),
@@ -87,6 +93,7 @@ impl From<Action> for Message {
             Action::Menu(page) => Self::Menu(page),
             Action::Command(command) => Self::Command(command),
             Action::Media(control) => Self::Media(control),
+            Action::Card(pointer) => Self::Card(pointer),
             Action::Theme(id) => Self::Theme(id),
         }
     }
@@ -100,6 +107,8 @@ struct App {
     /// How long between graph frames, worked out from each new reading.
     graph_frame: Duration,
     menu: Menu,
+    /// The card being pressed or dragged.
+    hold: Option<Hold>,
     window: Option<window::Id>,
     slide: Option<Slide>,
     /// The share of the strip that is off the screen just now.
@@ -197,6 +206,7 @@ impl App {
             history: History::default(),
             graph_frame: crate::graph::CALM,
             menu: Menu::Closed,
+            hold: None,
             window: None,
             slide: None,
             tucked: 0.0,
@@ -457,6 +467,7 @@ impl App {
 
     fn close(&mut self) -> Task<Message> {
         self.slide = None;
+        self.hold = None;
         match self.window.take() {
             Some(id) => window::close(id),
             None => Task::none(),
@@ -490,6 +501,32 @@ impl App {
                 }
                 None => {}
             },
+            Message::Card(Pointer::Press(card)) => self.hold = Some(Hold::new(card)),
+            Message::Card(Pointer::Over(card)) => {
+                if let Some((card, onto)) = self.hold.as_mut().and_then(|hold| hold.over(card)) {
+                    self.controller.move_card(card, onto);
+                }
+            }
+            Message::Card(Pointer::Out(card)) => {
+                if let Some(hold) = &mut self.hold {
+                    hold.out(card);
+                }
+            }
+            Message::Lift => {
+                if let Some(hold) = &mut self.hold {
+                    hold.lift();
+                }
+            }
+            Message::Moved(to) => {
+                if let Some(hold) = &mut self.hold {
+                    hold.moved(to);
+                }
+            }
+            Message::Release => {
+                if let Some(command) = self.hold.take().and_then(|hold| hold.click()) {
+                    return Task::done(Message::Command(command));
+                }
+            }
             Message::Theme(id) => self.controller.set_theme(&id),
             Message::Picked(second, colour) => {
                 if let Some(colour) = colour {
@@ -587,6 +624,18 @@ impl App {
                 _ => None,
             }),
         ];
+        // A release is always listened for: a tap can end before anything else.
+        all.push(iced::event::listen_with(|event, _, _| {
+            strip::released(&event).then_some(Message::Release)
+        }));
+        if let Some(hold) = &self.hold {
+            all.push(iced::event::listen_with(|event, _, _| {
+                strip::pointer(&event).map(Message::Moved)
+            }));
+            if hold.waiting() {
+                all.push(iced::time::every(strip::HOLD).map(|_| Message::Lift));
+            }
+        }
         // Only while the strip is on the move.
         if self.slide.is_some() {
             all.push(iced::time::every(Duration::from_millis(8)).map(|_| Message::Slide));
@@ -631,6 +680,7 @@ impl App {
             offered: &Card::ALL,
             can_reserve: true,
             needs_access: false,
+            held: self.hold.map(|hold| hold.held()),
         }
     }
 }

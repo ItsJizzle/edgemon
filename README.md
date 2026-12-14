@@ -98,6 +98,7 @@ cd ~/projects/edgemon && ./scripts/run.sh native
 | The three-bar button | **Cards**, **Dials**, **Look**, **Window** and **Quit** replace the cards; **Back** returns from a section |
 | CPU and GPU dials | Temperature in the middle, load on the first line below |
 | Click a dial card, or Menu > **Dials** > **CPU: temp** (or GPU, RAM, VRAM, Disk) | The dial steps to the next reading: temperature, load or used, clock speed, power |
+| Press and hold a card for a moment, then drag it | The card is outlined, the others make way, and it stays where you let go |
 | Menu > **Graphs** > **CPU: dial** (or any other card listed) | That card becomes a line graph of the last minute, sliding left; press again for the dial |
 | Menu > **Window** > **Move edge**, four times | Cards fit on all four edges, nothing cut off |
 | Ctrl+Alt+E | The strip slides off its edge, then slides back. With another monitor beyond that edge it just disappears and reappears |
@@ -185,6 +186,7 @@ cd ~/projects/edgemon && ./scripts/run.sh native
 | Click the **Wallpaper** tile, then a colour on your wallpaper | A colour loupe; after the click the strip takes that colour. **Main colour** picks again, **End colour** sets where the dials' gradient ends |
 | Click a dial | It steps to the next reading |
 | Click the clock | It switches between 14:05 and 2:05 pm, and stays that way |
+| Press and hold a card for a moment, then drag it | The card is outlined, the others make way, and it stays where you let go |
 | Three-bar button > **Graphs** > **CPU: dial** | The CPU card becomes a line graph of the last minute, sliding left. It takes a few seconds to draw the first line |
 | Play something in Spotify or a browser | Title, artist and a picture on the music card |
 | The three buttons on the music card | Previous, play or pause, next |

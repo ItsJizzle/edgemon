@@ -55,6 +55,21 @@ impl Controller {
         }
     }
 
+    /// A card was dragged onto another: it takes that one's place, and those
+    /// between move up or back to make room.
+    pub fn move_card(&mut self, card: Card, onto: Card) {
+        let cards = &mut self.config.cards;
+        let at = |wanted| cards.iter().position(|c| *c == wanted);
+        let (Some(from), Some(to)) = (at(card), at(onto)) else {
+            return;
+        };
+        if from != to {
+            let card = cards.remove(from);
+            cards.insert(to, card);
+            self.save();
+        }
+    }
+
     /// Choose a theme by its id. One that is not there changes nothing.
     pub fn set_theme(&mut self, id: &str) {
         if self.themes.iter().any(|theme| theme == id) && self.config.theme != id {

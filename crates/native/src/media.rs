@@ -67,6 +67,8 @@ pub fn view<'a, M: Clone + 'a>(
     style: &'a Style,
     k: f32,
     (width, height): (f32, f32),
+    // Picked up to be dragged: outlined.
+    lifted: bool,
     on_press: impl Fn(Control) -> M,
 ) -> Element<'a, M> {
     let inner = (width - 2.0 * PAD * k).max(1.0);
@@ -134,17 +136,24 @@ pub fn view<'a, M: Clone + 'a>(
     if style.cyber {
         // The same cut plate as the drawn cards, behind the widgets.
         let words = container(content).center_x(width).center_y(height).clip(true);
+        let color = style.arc_from;
+        let words = words.style(move |_| container::Style {
+            border: iced::Border { width: if lifted { 2.0 * k } else { 0.0 }, color, ..Default::default() },
+            ..Default::default()
+        });
         return stack![cards::plate(style, k, width, height), words].into();
     }
     let background = style.panel;
     let radius = style.corner * k;
+    let edge = if lifted { 2.0 * k } else { 0.0 };
+    let color = style.arc_from;
     container(content)
         .center_x(width)
         .center_y(height)
         .clip(true)
         .style(move |_| container::Style {
             background: Some(background.into()),
-            border: iced::Border { radius: radius.into(), ..Default::default() },
+            border: iced::Border { radius: radius.into(), width: edge, color },
             ..Default::default()
         })
         .into()
