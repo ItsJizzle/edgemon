@@ -114,16 +114,14 @@ fn systemd_timer(after: Option<Duration>) {
     };
     quiet(Command::new("systemctl").args(["--user", "stop", &format!("{TIMER}.timer")]));
     let Some(after) = after else { return };
-    // After a rebuild the running program's own path ends in " (deleted)".
-    let Ok(program) = std::env::current_exe() else { return };
-    let program = program.to_string_lossy().trim_end_matches(" (deleted)").to_string();
+    let Some(program) = crate::install::own_path() else { return };
     let set = quiet(Command::new("systemd-run").args([
         "--user",
         "--collect",
         &format!("--unit={TIMER}"),
         &format!("--on-active={}s", after.as_secs().max(1)),
         "--timer-property=AccuracySec=1s",
-        &program,
+        &program.to_string_lossy(),
         "--fan-restore",
     ]));
     if !set {

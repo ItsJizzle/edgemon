@@ -3,12 +3,13 @@
 //! talks to it over a pipe. It runs on its own thread, only asks while the strip
 //! wants to know, and a macOS update could stop it working.
 //!
-//! The library's path is fixed when EdgeMon is built. A packaged app will have
-//! to carry it along.
+//! The packaged app carries the library in `Contents/Frameworks`; a build run
+//! from the source folder uses the one cargo made.
 
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 use std::io::{BufRead, BufReader, Write};
+use std::path::PathBuf;
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::sync::mpsc::{channel, Sender};
 use std::time::Duration;
@@ -18,7 +19,8 @@ use serde::Deserialize;
 
 use crate::media::{decode_art, Art, Control, Playing};
 
-const LIBRARY: &str = env!("EDGEMON_MEDIA_LIB");
+/// Where cargo put the library when this was built.
+const BUILT: &str = env!("EDGEMON_MEDIA_LIB");
 /// Loads the library named after it and hands over to it.
 const PERL: &str = r#"
     my $library = DynaLoader::dl_load_file($ARGV[0], 0) or die DynaLoader::dl_error() . "\n";
@@ -98,9 +100,18 @@ impl Drop for Process {
     }
 }
 
+fn library() -> PathBuf {
+    let packaged = std::env::current_exe()
+        .ok()
+        .and_then(|program| Some(program.parent()?.parent()?.join("Frameworks/media.dylib")))
+        .filter(|path| path.is_file());
+    packaged.unwrap_or_else(|| PathBuf::from(BUILT))
+}
+
 fn start() -> Option<Process> {
     let mut child = Command::new("/usr/bin/perl")
-        .args(["-MDynaLoader", "-e", PERL, LIBRARY])
+        .args(["-MDynaLoader", "-e", PERL])
+        .arg(library())
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .spawn()
@@ -115,6 +126,7 @@ fn start() -> Option<Process> {
 struct Helper {
     process: Option<Process>,
     starts: u32,
+    answered: bool,
     /// The picture on the card. The helper sends each one only once.
     art: Option<Art>,
 }
@@ -122,7 +134,10 @@ struct Helper {
 impl Helper {
     /// Send one word and wait for the line that answers it.
     fn ask(&mut self, word: &str) -> Option<String> {
-        if self.process.is_none() && self.starts < STARTS {
+        // One that has never answered is probably being blocked by macOS, which
+        // would warn again at every try.
+        let tries = if self.answered { STARTS } else { 1 };
+        if self.process.is_none() && self.starts < tries {
             self.starts += 1;
             self.process = start();
         }
@@ -135,6 +150,7 @@ impl Helper {
             return None;
         }
         self.starts = 0;
+        self.answered = true;
         Some(line)
     }
 
@@ -219,8 +235,10 @@ mod tests {
 
     #[test]
     fn a_dead_helper_is_given_up_on() {
-        let mut helper = Helper { starts: STARTS, ..Helper::default() };
-        assert_eq!(helper.ask("get"), None);
-        assert!(helper.process.is_none());
+        for (starts, answered) in [(STARTS, true), (1, false)] {
+            let mut helper = Helper { starts, answered, ..Helper::default() };
+            assert_eq!(helper.ask("get"), None);
+            assert!(helper.process.is_none());
+        }
     }
 }

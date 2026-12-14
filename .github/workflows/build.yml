@@ -31,3 +31,42 @@ jobs:
           path: |
             target/release/edgemon-native
             Cargo.lock
+
+  appimage:
+    runs-on: ubuntu-latest
+    # Debian is older than Fedora, so the app runs on more Linux systems.
+    container: rust:bookworm
+    steps:
+      - name: Install tools
+        run: >
+          apt-get update && apt-get install -y
+          libwayland-dev libxkbcommon-dev libxkbcommon0 libwayland-client0 pkg-config file sway
+      - uses: actions/checkout@v7
+      - name: Build the AppImage
+        run: ./scripts/package-linux.sh
+      - name: Start it on a screenless desktop
+        run: ./scripts/check-appimage.sh target/package/EdgeMon-x86_64.AppImage
+      - uses: actions/upload-artifact@v7
+        with:
+          name: appimage
+          path: target/package/EdgeMon-x86_64.AppImage
+
+  # A tag such as v0.1.0 makes a draft release. The Mac .dmg is added by hand
+  # before it is published.
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [fedora, appimage]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: appimage
+      - name: Make the draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: >
+          gh release create "$GITHUB_REF_NAME" EdgeMon-x86_64.AppImage
+          --repo "$GITHUB_REPOSITORY" --verify-tag --draft
+          --title "EdgeMon ${GITHUB_REF_NAME#v}" --notes "Draft."

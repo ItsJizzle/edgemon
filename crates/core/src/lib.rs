@@ -8,6 +8,8 @@ pub mod coolercontrol;
 pub mod fans;
 #[cfg(target_os = "linux")]
 pub mod hotkey;
+#[cfg(target_os = "linux")]
+mod install;
 pub mod ipc;
 pub mod media;
 #[cfg(target_os = "linux")]
@@ -133,7 +135,11 @@ where
         eprintln!("edgemon: commands like --toggle will not work: {error}");
     }
     #[cfg(target_os = "linux")]
-    hotkey::spawn(app_id, trigger, move || send(Command::Toggle));
+    {
+        // Before the hotkey: KDE wants the menu entry to exist when it is asked.
+        install::add_to_menu(app_id);
+        hotkey::spawn(app_id, trigger, move || send(Command::Toggle));
+    }
     #[cfg(not(target_os = "linux"))]
     let _ = (app_id, trigger, send);
 }
