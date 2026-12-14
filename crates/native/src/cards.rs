@@ -48,8 +48,13 @@ fn color(Rgb(r, g, b): Rgb) -> Color {
 impl Style {
     /// Call once per theme: a font name is kept for the life of the program.
     pub fn new(theme: &ThemeFile) -> Self {
+        // The themes name free fonts that Linux has and a Mac does not; Menlo is
+        // the fixed-width font every Mac has.
+        let linux_only = ["Fira Code", "Hack", "Noto Sans Mono"].contains(&theme.font.as_str());
         let font = if theme.font.is_empty() {
             Font::DEFAULT
+        } else if cfg!(target_os = "macos") && linux_only {
+            Font::with_name("Menlo")
         } else {
             Font::with_name(theme.font.clone().leak())
         };
@@ -538,8 +543,12 @@ fn gauge(name: &str, choices: Vec<Choice>, dial: Dial, fixed: Vec<String>) -> Pa
 /// First choice listed is what a card falls back to.
 fn processor(card: Card, p: &Processor, dial: Dial) -> Panel {
     // The clock speed and power that fill the arc.
+    // A laptop chip draws a small fraction of what a desktop one does.
+    let mac = cfg!(target_os = "macos");
     let (name, top_mhz, top_watts) = match card {
+        Card::Gpu if mac => ("GPU", 1800.0, 30.0),
         Card::Gpu => ("GPU", 3500.0, 400.0),
+        _ if mac => ("CPU", 4600.0, 30.0),
         _ => ("CPU", 6000.0, 200.0),
     };
     let choices = processor_choices(p, top_mhz, top_watts);

@@ -10,7 +10,9 @@ use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
-use crate::sensors::{Disk, Fan, LocalTime, Memory, Network, Process, Processor, Reading, Sensors};
+use crate::sensors::{
+    local_time, Disk, Fan, Memory, Network, Process, Processor, Reading, Sensors,
+};
 
 /// Disks and processes change slowly, so they are read every few calls.
 const DISK_EVERY: u32 = 10;
@@ -386,23 +388,6 @@ fn disk_mounts(mounts: &str) -> Vec<(String, String)> {
         }
     }
     found
-}
-
-fn local_time() -> Option<LocalTime> {
-    // SAFETY: both calls only write to the values passed to them, and `parts`
-    // is only read after `localtime_r` succeeds.
-    let mut parts: libc::tm = unsafe { std::mem::zeroed() };
-    let now = unsafe { libc::time(std::ptr::null_mut()) };
-    if unsafe { libc::localtime_r(&now, &mut parts) }.is_null() {
-        return None;
-    }
-    Some(LocalTime {
-        hour: parts.tm_hour as u8,
-        minute: parts.tm_min as u8,
-        weekday: parts.tm_wday as u8,
-        day: parts.tm_mday as u8,
-        month: parts.tm_mon as u8 + 1,
-    })
 }
 
 /// (total, unused, free to ordinary programs) in bytes.

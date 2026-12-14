@@ -1,4 +1,4 @@
-//! The macOS window around the strip. So far it carries the CPU card only.
+//! The macOS window around the strip. Everything but the music card so far.
 
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
@@ -19,8 +19,20 @@ use crate::strip::{self, Action, Menu, Scene};
 
 const VARIANT: &str = "native";
 const APP_ID: &str = "app.edgemon.Native";
-/// Cards the Mac build can fill so far.
-const OFFERED: [Card; 1] = [Card::Cpu];
+/// Cards the Mac build can fill so far; music comes next. A card with no sensor
+/// behind it (VRAM, or fans on a Mac without them) leaves itself out.
+const OFFERED: [Card; 10] = [
+    Card::Clock,
+    Card::Cpu,
+    Card::Gpu,
+    Card::Ram,
+    Card::Vram,
+    Card::Disk,
+    Card::Network,
+    Card::Fans,
+    Card::Uptime,
+    Card::Processes,
+];
 
 /// Commands from `--toggle` and the hotkey wait here for the UI to pick them up.
 static COMMANDS: Mutex<Option<UnboundedReceiver<Command>>> = Mutex::new(None);
@@ -147,6 +159,13 @@ impl App {
             .unwrap_or(&self.styles[0])
     }
 
+    /// Processes are only listed while their card is on the strip.
+    fn read(&mut self) -> Reading {
+        let processes =
+            self.window.is_some() && self.controller.config.cards.contains(&Card::Processes);
+        self.sensors.read(processes)
+    }
+
     fn open(&mut self) -> Task<Message> {
         let config = &self.controller.config;
         let floating = strip::float_size(config, &OFFERED, &self.reading, None);
@@ -185,7 +204,7 @@ impl App {
 
     fn update(&mut self, message: Message) -> Task<Message> {
         match message {
-            Message::Tick => self.reading = self.sensors.read(false),
+            Message::Tick => self.reading = self.read(),
             Message::Menu(page) => {
                 self.menu = page;
                 self.menu_opened = Instant::now();
@@ -201,8 +220,9 @@ impl App {
                     Effect::Nothing => Task::none(),
                     Effect::Show => {
                         // Read now, so the cards do not show old numbers.
-                        self.reading = self.sensors.read(false);
-                        self.open()
+                        let task = self.open();
+                        self.reading = self.read();
+                        task
                     }
                     Effect::Hide => self.close(),
                     Effect::Rebuild => {

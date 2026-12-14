@@ -93,6 +93,24 @@ pub struct Reading {
     pub processes: Vec<Process>,
 }
 
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub(crate) fn local_time() -> Option<LocalTime> {
+    // SAFETY: both calls only write to the values passed to them, and `parts`
+    // is only read after `localtime_r` succeeds.
+    let mut parts: libc::tm = unsafe { std::mem::zeroed() };
+    let now = unsafe { libc::time(std::ptr::null_mut()) };
+    if unsafe { libc::localtime_r(&now, &mut parts) }.is_null() {
+        return None;
+    }
+    Some(LocalTime {
+        hour: parts.tm_hour as u8,
+        minute: parts.tm_min as u8,
+        weekday: parts.tm_wday as u8,
+        day: parts.tm_mday as u8,
+        month: parts.tm_mon as u8 + 1,
+    })
+}
+
 pub trait Sensors: Send {
     /// Load, power, network and process use are averages since the previous
     /// call. Listing processes costs more, so it is only done when wanted.

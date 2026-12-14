@@ -133,7 +133,7 @@ Then hide the strip and measure again.
 
 ## On the Mac (early, on the `macos` branch)
 
-So far: a docked strip with the CPU card. Needs Rust, installed with rustup.
+So far: a docked strip with every card except music, and all six themes. Needs Rust, installed with rustup.
 
 ```bash
 cd ~/projects/edgemon && ./scripts/build.sh
@@ -145,7 +145,11 @@ cd ~/projects/edgemon && ./scripts/run.sh native
 
 | Try | You should see |
 |---|---|
-| Start | A strip on the right edge, between the menu bar and the Dock, with a CPU dial. No Dock icon |
+| Start | A strip on the right edge, between the menu bar and the Dock: clock, CPU, GPU, RAM, disk, network, uptime and top processes. No Dock icon |
+| Compare with Activity Monitor | Memory Used and the busiest programs close to each other |
+| Three-bar button > **Cards**, click a name or an arrow | The card hides or shows, or moves one place earlier |
+| **Look** > the theme's name | Next theme of six |
+| Click a dial | It steps to the next reading |
 | Control+Option+E | Strip hides, then comes back |
 | Three-bar button > **Window** > **Move edge**, four times | It visits all four edges |
 | **Window** > **Docked** | A normal window you can drag; press **Floating** to dock it again |
@@ -153,6 +157,12 @@ cd ~/projects/edgemon && ./scripts/run.sh native
 | **Quit** | It closes |
 
 Other windows go under the strip on a Mac; it cannot reserve space.
+
+Measure it with the strip showing (60 seconds):
+
+```bash
+cd ~/projects/edgemon && python3 scripts/measure.py native
+```
 
 ## Not built yet
 
