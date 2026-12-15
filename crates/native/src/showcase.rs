@@ -1029,6 +1029,23 @@ fn settings(folder: &mut Folder) {
     w.finish("settings", 50);
 }
 
+fn modes(folder: &mut Folder) {
+    let screen = Size::new(520.0, WITH_PAGE.height);
+    let cards = [Clock, Cpu, Gpu, Card::Fans];
+    let mut w = World::new(folder, config("scanner", &cards, &[]), screen, MARGIN);
+    w.fans = true;
+    w.wait(900);
+    w.open_menu(Page::Settings);
+    w.wait(500);
+    w.scroll_to("Gaming");
+    for name in ["Gaming", "Quiet night", "Standard"] {
+        w.click(w.label(name));
+        assert_eq!(MODES[w.mode], name, "the Mode was not picked");
+        w.wait(1100);
+    }
+    w.finish("modes", 50);
+}
+
 fn wallpaper(folder: &mut Folder) {
     // A made-up wallpaper: a few big patches of colour.
     let patches = [
@@ -1159,7 +1176,7 @@ fn showcase() {
     };
     let mut folder = Folder { path: path.into(), saved: HashSet::new() };
     let only = std::env::var("EDGEMON_ONLY").unwrap_or_default();
-    let all: [Made; 13] = [
+    let all: [Made; 14] = [
         ("stills", stills),
         ("menu", menu),
         ("drag", drag),
@@ -1172,6 +1189,7 @@ fn showcase() {
         ("settings", settings),
         ("wallpaper", wallpaper),
         ("boost", boost),
+        ("modes", modes),
         ("live", live),
     ];
     for (name, make) in all {

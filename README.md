@@ -144,6 +144,10 @@ EdgeMon does not set fan speeds itself. [CoolerControl](https://gitlab.com/coole
 
 A Mode is a saved set of what every fan and pump is doing. A CoolerControl *Profile* is one fan curve; to switch between sets of curves, give your fans the profiles you want and save that as a Mode. A Mode points at its profiles rather than copying them, so editing a profile changes every Mode that uses it.
 
+<p align="center">
+  <img src="docs/media/modes.gif" width="520" alt="Settings opened and fan Modes picked from the list, the strip's Mode button changing to match">
+</p>
+
 1. Install CoolerControl. On Bazzite:
 
    ```bash
