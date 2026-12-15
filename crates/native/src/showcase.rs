@@ -1,29 +1,47 @@
 //! The pictures on the GitHub page, drawn by the app's own code with made-up
-//! readings, so nothing from a real desktop ends up in them. Each window is
-//! saved on its own; `scripts/showcase.py` puts them together.
+//! readings, so nothing from a real desktop ends up in them.
+//!
+//! The animations are played: each window stays alive between frames, gets
+//! real pointer events, and what it says back changes the settings through the
+//! same code the app uses. Each window is saved on its own with a list of
+//! where it goes; `scripts/showcase.py` puts them together.
 //!
 //! Run it with that script. It does nothing without `EDGEMON_SHOWCASE`.
 
-use std::path::{Path, PathBuf};
+use std::collections::hash_map::DefaultHasher;
+use std::collections::HashSet;
+use std::hash::{Hash, Hasher};
+use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use edgemon_core::config::{Card, Config};
 use edgemon_core::history::History;
-use edgemon_core::media::Playing;
-use edgemon_core::sensors::{Disk, LocalTime, Memory, Network, Process, Processor, Reading};
-use edgemon_core::{Edge, Page};
+use edgemon_core::media::{Control, Playing};
+use edgemon_core::sensors::{Disk, Fan, LocalTime, Memory, Network, Process, Processor, Reading};
+use edgemon_core::theme::Rgb;
+use edgemon_core::{Command, Controller, Edge, Page};
+use iced::theme::Base;
 use iced::widget::{container, image};
-use iced::{Element, Size, Theme};
+use iced::{mouse, window, Element, Event, Font, Pixels, Point, Size, Theme};
+use iced_test::core::clipboard;
+use iced_test::core::renderer::{Headless, Style as TextStyle};
+use iced_test::runtime::user_interface::{Cache, UserInterface};
 
+use crate::art;
 use crate::cards::{self, Style};
 use crate::panel::{self, Change, Shortcut};
-use crate::strip::{self, Action, Open};
-use crate::{art, controls};
+use crate::strip::{self, Action, Key, Open};
 
 /// Long after everything has flown in.
 const SETTLED: u64 = 5000;
-/// The virtual second the pictures are taken at.
-const NOW: f64 = 90.0;
+/// The virtual second the pictures start at.
+const START: f64 = 90.0;
+/// Pixels for each point.
+const SHARP: f32 = 2.0;
+/// Between the strip and a menu page.
+const GAP: f32 = 8.0;
+/// One frame of anything that moves.
+const FRAME: u64 = 40;
 
 /// A wandering value between 0 and 1, the same every run.
 fn wander(t: f64, seed: f64) -> f64 {
@@ -33,7 +51,7 @@ fn wander(t: f64, seed: f64) -> f64 {
     0.5 + 0.5 * wave
 }
 
-fn reading(t: f64) -> Reading {
+fn reading(t: f64, fans: bool) -> Reading {
     let processor = |load: f64, cool: f64, warm: f64| Processor {
         load: load as f32,
         clock_mhz: Some((2400.0 + load * 24.0) as f32),
@@ -47,6 +65,7 @@ fn reading(t: f64) -> Reading {
         temp_c: None,
     };
     let second = t.floor();
+    let fan = |name: &str, rpm: f64| Fan { name: name.into(), rpm: rpm as u32 };
     Reading {
         time: Some(LocalTime { hour: 20, minute: 24, weekday: 2, day: 15, month: 12 }),
         cpu: processor(8.0 + 70.0 * wander(second, 1.0), 42.0, 78.0),
@@ -63,7 +82,14 @@ fn reading(t: f64) -> Reading {
             down: 5.5e6 * wander(second * 1.7, 6.0).powi(2),
             up: 0.6e6 * wander(second * 1.3, 8.0),
         }),
-        fans: Vec::new(),
+        fans: if fans {
+            vec![
+                fan("Rad", 900.0 + 80.0 * wander(second, 3.0)),
+                fan("GPU", 1100.0 + 90.0 * wander(second, 7.0)),
+            ]
+        } else {
+            Vec::new()
+        },
         uptime_secs: Some(183_900),
         processes: [("game", 38.0), ("obs", 11.0), ("browser", 4.0)]
             .map(|(name, cpu)| Process { name: name.into(), cpu })
@@ -72,11 +98,11 @@ fn reading(t: f64) -> Reading {
 }
 
 /// The minute of readings up to virtual second `t`, ending now.
-fn history(t: f64) -> History {
+fn history(t: f64, fans: bool) -> History {
     let mut history = History::default();
     let now = Instant::now();
     for i in (t - 63.0).ceil() as i64..=t.floor() as i64 {
-        history.push(now - Duration::from_secs_f64(t - i as f64), &reading(i as f64));
+        history.push(now - Duration::from_secs_f64(t - i as f64), &reading(i as f64, fans));
     }
     history
 }
@@ -103,7 +129,7 @@ fn song() -> (Playing, image::Handle) {
     let playing = Playing {
         player: "demo".into(),
         title: "Test Signal".into(),
-        artist: "Sample Tones".into(),
+        artist: "Sine Waves".into(),
         playing: true,
         can_previous: true,
         can_play_pause: true,
@@ -113,45 +139,223 @@ fn song() -> (Playing, image::Handle) {
     (playing, image::Handle::from_rgba(SIDE, SIDE, pixels))
 }
 
-fn save(folder: &Path, name: &str, content: Element<'_, Action>, size: Size) {
-    let mut screen = iced_test::Simulator::with_size(iced::Settings::default(), size, content);
-    let shot = screen.snapshot(&Theme::Dark).expect("drawing");
-    assert!(shot.matches_image(folder.join(format!("{name}.png"))).expect("saving"));
+fn renderer() -> iced::Renderer {
+    futures::executor::block_on(<iced::Renderer as Headless>::new(
+        Font::with_name("Fira Sans"),
+        Pixels(16.0),
+        None,
+    ))
+    .expect("a renderer without a window")
 }
 
-/// How the menu looks at one moment: how long ago ☰ was pressed, and the open
-/// page with how long ago that was pressed.
-type Menu = Option<(u64, Option<(Page, u64)>)>;
+/// One window's worth of drawing: events in, messages and pixels out. The
+/// cache carries each widget's state to the next frame, as in the app.
+fn draw(
+    cache: &mut Cache,
+    content: Element<'_, Action>,
+    size: Size,
+    events: &[Event],
+    cursor: mouse::Cursor,
+) -> (Vec<Action>, Vec<u8>) {
+    let mut renderer = renderer();
+    let mut ui = UserInterface::build(content, size, std::mem::take(cache), &mut renderer);
+    let mut messages = Vec::new();
+    let _ = ui.update(events, cursor, &mut renderer, &mut clipboard::Null, &mut messages);
+    let theme = Theme::Dark;
+    let base = theme.base();
+    ui.draw(&mut renderer, &theme, &TextStyle { text_color: base.text_color }, cursor);
+    let physical = iced::Size::new(
+        (size.width * SHARP).round() as u32,
+        (size.height * SHARP).round() as u32,
+    );
+    let pixels = renderer.screenshot(physical, SHARP, base.background_color);
+    *cache = ui.into_cache();
+    (messages, pixels)
+}
 
-struct Studio {
-    folder: PathBuf,
-    styles: Vec<Style>,
+/// The windows saved so far; the same picture is only kept once.
+struct Folder {
+    path: PathBuf,
+    saved: HashSet<u64>,
+}
+
+impl Folder {
+    fn keep(&mut self, pixels: &[u8], size: Size) -> String {
+        let (width, height) =
+            ((size.width * SHARP).round() as u32, (size.height * SHARP).round() as u32);
+        let mut hasher = DefaultHasher::new();
+        (width, height, pixels).hash(&mut hasher);
+        let id = hasher.finish();
+        let name = format!("w{id:016x}_{width}x{height}");
+        if self.saved.insert(id) {
+            std::fs::write(self.path.join(format!("{name}.rgba")), pixels).expect("saving");
+        }
+        name
+    }
+}
+
+/// Everything one animation is made of.
+struct World<'f> {
+    folder: &'f mut Folder,
+    controller: Controller,
     playing: Playing,
     cover: image::Handle,
+    /// The room the strip is in: a screen, or just enough for it.
+    screen: Size,
+    /// Where the strip is kept from the canvas edge.
+    margin: f32,
+    fans: bool,
+    /// When Boost was pressed.
+    boost: Option<u64>,
+    startup: bool,
+    hotkey: String,
+    listening: bool,
+    hidden: bool,
+    /// How far the strip is slid off its edge, 0 to 1.
+    away: f32,
+    /// When ☰ was pressed, and the open page with when it was.
+    menu: Option<u64>,
+    page: Option<(Page, u64)>,
+    page_height: f32,
+    /// How tall the open page's contents are, and how far down it is turned.
+    contents: f32,
+    scrolled: f32,
+    /// Milliseconds since the animation began.
+    clock: u64,
+    base: Instant,
+    pointer: Point,
+    pointing: bool,
+    pressed: bool,
+    events: Vec<Event>,
+    strip_cache: Cache,
+    page_cache: Cache,
+    /// Shapes under the windows, and the keys shown over them.
+    under: Vec<String>,
+    keys: Option<String>,
+    /// The middle of the keys and their top.
+    keys_at: Point,
+    frames: Vec<(u64, Vec<String>)>,
 }
 
-impl Studio {
-    fn look(&self, id: &str) -> &Style {
-        self.styles.iter().find(|s| s.id == id).expect(id)
+impl<'f> World<'f> {
+    fn new(folder: &'f mut Folder, config: Config, screen: Size, margin: f32) -> Self {
+        let (playing, cover) = song();
+        Self {
+            folder,
+            controller: Controller::new(config, None),
+            playing,
+            cover,
+            screen,
+            margin,
+            fans: false,
+            boost: None,
+            startup: false,
+            hotkey: "Control + Option + E".into(),
+            listening: false,
+            hidden: false,
+            away: 0.0,
+            menu: None,
+            page: None,
+            page_height: panel::HEIGHT as f32,
+            contents: 0.0,
+            scrolled: 0.0,
+            clock: 0,
+            base: Instant::now(),
+            pointer: Point::new(screen.width * 0.5, screen.height * 0.5),
+            pointing: false,
+            pressed: false,
+            events: Vec::new(),
+            strip_cache: Cache::default(),
+            page_cache: Cache::default(),
+            under: Vec::new(),
+            keys: None,
+            keys_at: Point::new(screen.width / 2.0, screen.height - 110.0),
+            frames: Vec::new(),
+        }
     }
 
-    /// The strip's window, as the app lays it out.
-    fn strip(&self, name: &str, config: &Config, size: Size, t: f64, menu: Menu) {
-        let look = self.look(&config.theme);
-        let (reading, history) = (reading(t), history(t));
-        let ago = |ms| Instant::now() - Duration::from_millis(ms);
+    fn config(&self) -> &Config {
+        &self.controller.config
+    }
+
+    fn seconds(&self) -> f64 {
+        START + self.clock as f64 / 1000.0
+    }
+
+    /// Where the strip's window is, on the screen it is docked to.
+    fn strip_window(&self) -> (Point, Size) {
+        let config = self.config();
+        let (w, h, m) = (self.screen.width, self.screen.height, self.margin);
+        let thick = config.thickness as f32;
+        let size = if config.edge.is_vertical() {
+            Size::new(thick, h - 2.0 * m)
+        } else {
+            Size::new(w - 2.0 * m, thick)
+        };
+        let slid = self.away * (thick + m);
+        let at = match config.edge {
+            Edge::Left => Point::new(m - slid, m),
+            Edge::Right => Point::new(w - m - thick + slid, m),
+            Edge::Top => Point::new(m, m - slid),
+            Edge::Bottom => Point::new(m, h - m - thick + slid),
+        };
+        (at, size)
+    }
+
+    /// Where the open page's window is: beside the strip, level with its button.
+    fn page_window(&self) -> Option<(Point, Size)> {
+        let (page, _) = self.page?;
+        let (strip, size) = self.strip_window();
+        let edge = self.config().edge;
+        let (wide, tall) = (panel::WIDTH as f32, self.page_height);
+        let end = strip::button_end(page, self.fans, edge.is_vertical());
+        let keep = |value: f32, most: f32| value.clamp(0.0, most.max(0.0));
+        let at = if edge.is_vertical() {
+            let x = match edge {
+                Edge::Left => strip.x + size.width + GAP,
+                _ => strip.x - GAP - wide,
+            };
+            let y = strip.y + size.height - end - tall;
+            Point::new(x, keep(y, self.screen.height - tall))
+        } else {
+            let x = strip.x + size.width - end - wide;
+            let y = match edge {
+                Edge::Top => strip.y + size.height + GAP,
+                _ => strip.y - GAP - tall,
+            };
+            Point::new(keep(x, self.screen.width - wide), y)
+        };
+        Some((at, Size::new(wide, tall)))
+    }
+
+    fn strip_view<'a>(
+        &'a self,
+        look: &'a Style,
+        reading: &'a Reading,
+        history: &'a History,
+        size: Size,
+    ) -> Element<'a, Action> {
+        let ago = |when: u64| {
+            Instant::now() - Duration::from_millis((self.clock - when).min(SETTLED))
+        };
         let scene = strip::Scene {
-            config,
+            config: self.config(),
             look,
-            reading: &reading,
-            history: &history,
+            reading,
+            history,
             playing: Some(&self.playing),
             art: Some(&self.cover),
-            menu: menu.map(|(since, page)| Open {
-                opened: ago(since),
-                page: page.map(|(page, _)| page),
+            menu: self.menu.map(|opened| Open {
+                opened: ago(opened),
+                page: self.page.map(|(page, _)| page),
             }),
-            fans: None,
+            fans: self.fans.then(|| match self.boost {
+                None => "Boost".into(),
+                Some(since) => {
+                    let left = 600 - (self.clock - since) / 1000;
+                    format!("{}:{:02}", left / 60, left % 60)
+                }
+            }),
             offered: &Card::ALL,
         };
         let inner = Size::new(size.width - 2.0 * cards::MARGIN, size.height - 2.0 * cards::MARGIN);
@@ -160,224 +364,767 @@ impl Studio {
             .height(size.height)
             .padding(cards::MARGIN);
         let background = look.background;
-        let window = container(art::behind(look, strip.into()))
-            .style(move |_| background.into());
-        save(&self.folder, name, window.into(), size);
+        container(art::behind(look, strip.into())).style(move |_| background.into()).into()
     }
 
-    /// A menu page's window, at the height the app would give it.
-    fn page(&self, name: &str, config: &Config, page: Page, since: u64) -> f32 {
-        let screens = ["Built-in Display".to_string(), "Stream screen".to_string()];
-        let reading = reading(NOW);
-        let scene = |opened| panel::Scene {
-            config,
-            look: self.look(&config.theme),
-            themes: &self.styles,
-            reading: &reading,
+    fn styles(&self) -> Vec<Style> {
+        strip::styles(self.config())
+    }
+
+    fn chosen<'a>(&self, styles: &'a [Style]) -> &'a Style {
+        styles.iter().find(|s| s.id == self.config().theme).unwrap_or(&styles[0])
+    }
+
+    fn page_view<'a>(
+        &'a self,
+        themes: &'a [Style],
+        reading: &'a Reading,
+        screens: &'a [String],
+        page: Page,
+        since: u64,
+    ) -> Element<'a, Action> {
+        panel::view(panel::Scene {
+            config: self.config(),
+            look: self.chosen(themes),
+            themes,
+            reading,
             page,
-            opened,
+            opened: Instant::now() - Duration::from_millis(since.min(SETTLED)),
             offered: &Card::ALL,
-            screens: &screens,
+            screens,
             can_reserve: true,
             needs_access: false,
-            startup: true,
+            startup: self.startup,
             shortcut: Shortcut {
-                keys: Some("Control + Option + E".into()),
-                listening: false,
+                keys: Some(self.hotkey.clone()),
+                listening: self.listening,
                 problem: None,
                 change: Change::Here { reset: false },
             },
-            fans: false,
-        };
+            fans: self.fans,
+        })
+    }
+
+    fn measured(&mut self, contents: f32) {
+        self.contents = contents;
+        self.page_height = panel::fitted(contents) as f32;
+        // Shorter contents pull a turned page back.
+        self.scrolled = self.scrolled.min((contents - self.page_height + 24.0).max(0.0));
+    }
+
+    /// Ask the open page how tall it wants to be, before it is first drawn.
+    fn measure(&mut self) {
+        let Some((page, _)) = self.page else { return };
+        let (themes, reading) = (self.styles(), reading(self.seconds(), self.fans));
         let full = Size::new(panel::WIDTH as f32, panel::HEIGHT as f32);
-        let arrived = Instant::now() - Duration::from_millis(SETTLED);
-        let mut screen = iced_test::Simulator::with_size(
-            iced::Settings::default(),
+        let now = Event::Window(window::Event::RedrawRequested(Instant::now()));
+        let (messages, _) = draw(
+            &mut Cache::default(),
+            self.page_view(&themes, &reading, &[], page, SETTLED),
             full,
-            panel::view(scene(arrived)),
+            &[now],
+            mouse::Cursor::Unavailable,
         );
-        screen.simulate([iced::Event::Window(iced::window::Event::RedrawRequested(
-            Instant::now(),
-        ))]);
-        let tall = screen
-            .into_messages()
-            .find_map(|action| match action {
-                Action::Measured(contents) => Some(panel::fitted(contents)),
-                _ => None,
-            })
-            .unwrap_or(panel::HEIGHT) as f32;
-        let size = Size::new(panel::WIDTH as f32, tall);
-        let window = container(panel::view(scene(Instant::now() - Duration::from_millis(since))))
-            .width(size.width)
-            .height(size.height);
-        save(&self.folder, name, window.into(), size);
-        tall
+        for message in messages {
+            if let Action::Measured(contents) = message {
+                self.measured(contents);
+            }
+        }
+    }
+
+    /// Draw the windows as they are now, and keep it as a frame.
+    fn snap(&mut self, ms: u64) {
+        let events = std::mem::take(&mut self.events);
+        let now = Event::Window(window::Event::RedrawRequested(
+            self.base + Duration::from_millis(self.clock),
+        ));
+        let reading = reading(self.seconds(), self.fans);
+        let history = history(self.seconds(), self.fans);
+        let themes = self.styles();
+        let pointer = self.pointer;
+        let pointing = self.pointing;
+        // The window the pointer is over gets the events.
+        let within = |at: Point, size: Size| {
+            let local = Point::new(pointer.x - at.x, pointer.y - at.y);
+            let inside = local.x >= 0.0
+                && local.y >= 0.0
+                && local.x < size.width
+                && local.y < size.height;
+            (pointing && inside).then_some(local)
+        };
+
+        let mut said = Vec::new();
+        let mut layers = self.under.clone();
+        let page = self.page_window().filter(|_| !self.hidden);
+        let over_page = page.and_then(|(at, size)| within(at, size));
+        if !self.hidden {
+            let (at, size) = self.strip_window();
+            // A carried card keeps the pointer even past the strip's edge.
+            let local = within(at, size).or_else(|| {
+                (self.pressed && over_page.is_none())
+                    .then(|| Point::new(pointer.x - at.x, pointer.y - at.y))
+            });
+            let mut cache = std::mem::take(&mut self.strip_cache);
+            let mut mine = if local.is_some() { events.clone() } else { Vec::new() };
+            mine.push(now.clone());
+            let cursor = local.map_or(mouse::Cursor::Unavailable, mouse::Cursor::Available);
+            let content = self.strip_view(self.chosen(&themes), &reading, &history, size);
+            let (messages, pixels) = draw(&mut cache, content, size, &mine, cursor);
+            self.strip_cache = cache;
+            said.extend(messages);
+            let name = self.folder.keep(&pixels, size);
+            layers.push(format!("W {name} {} {}", at.x, at.y));
+        }
+        if let (Some((at, size)), Some((which, since))) = (page, self.page) {
+            let screens = ["Built-in Display".to_string()];
+            let mut cache = std::mem::take(&mut self.page_cache);
+            let mut mine = if over_page.is_some() { events } else { Vec::new() };
+            mine.push(now);
+            let cursor = over_page.map_or(mouse::Cursor::Unavailable, mouse::Cursor::Available);
+            let content = self.page_view(&themes, &reading, &screens, which, self.clock - since);
+            let (messages, pixels) = draw(&mut cache, content, size, &mine, cursor);
+            self.page_cache = cache;
+            said.extend(messages);
+            let name = self.folder.keep(&pixels, size);
+            layers.push(format!("W {name} {} {}", at.x, at.y));
+        }
+        if let Some(keys) = &self.keys {
+            layers.push(format!("K {} {} {keys}", self.keys_at.x, self.keys_at.y));
+        }
+        if self.pointing {
+            layers.push(format!("P {} {} {}", pointer.x, pointer.y, u8::from(self.pressed)));
+        }
+        self.frames.push((ms, layers));
+        self.clock += ms;
+        for action in said {
+            self.apply(action);
+        }
+    }
+
+    /// What the app does with what a window says.
+    fn apply(&mut self, action: Action) {
+        match action {
+            Action::ToggleMenu => {
+                self.menu = match self.menu {
+                    Some(_) => None,
+                    None => Some(self.clock),
+                };
+                self.page = None;
+            }
+            Action::Page(page) => {
+                if self.page.is_some_and(|(open, _)| open == page) {
+                    self.page = None;
+                } else {
+                    self.page = Some((page, self.clock));
+                    self.page_cache = Cache::default();
+                    self.scrolled = 0.0;
+                    self.measure();
+                }
+            }
+            Action::Measured(contents) => self.measured(contents),
+            Action::MoveCard(card, onto) => self.controller.move_card(card, onto),
+            Action::Theme(id) => self.controller.set_theme(&id),
+            Action::Dial(card, dial) => self.controller.set_dial(card, dial),
+            Action::Media(Control::PlayPause) => self.playing.playing = !self.playing.playing,
+            Action::Startup(on) => self.startup = on,
+            Action::Shortcut(Key::Change) => self.listening = true,
+            Action::Command(Command::Dial(card)) => {
+                let now = reading(self.seconds(), self.fans);
+                strip::step_dial(&mut self.controller, card, &now);
+            }
+            Action::Command(Command::Boost) => {
+                self.boost = match self.boost {
+                    Some(_) => None,
+                    None => Some(self.clock),
+                };
+            }
+            Action::Command(command) => {
+                let window = (self.config().edge, self.config().thickness);
+                self.controller.apply(command, &[]);
+                // A new edge or size is a new window.
+                if window != (self.config().edge, self.config().thickness) {
+                    self.strip_cache = Cache::default();
+                }
+            }
+            _ => {}
+        }
+    }
+
+    // ---- what a person does ----
+
+    fn wait(&mut self, ms: u64) {
+        self.snap(ms);
+    }
+
+    /// Frames for something that is moving on its own.
+    fn watch(&mut self, ms: u64) {
+        for _ in 0..ms / FRAME {
+            self.snap(FRAME);
+        }
+    }
+
+    /// The pointer goes to `to` in `steps` frames, easing in and out.
+    fn travel(&mut self, to: Point, steps: u32) {
+        let from = self.pointer;
+        self.pointing = true;
+        for step in 1..=steps {
+            let t = step as f32 / steps as f32;
+            let t = t * t * (3.0 - 2.0 * t);
+            self.pointer = Point::new(from.x + (to.x - from.x) * t, from.y + (to.y - from.y) * t);
+            self.events.push(Event::Mouse(mouse::Event::CursorMoved { position: self.pointer }));
+            self.snap(FRAME);
+        }
+    }
+
+    fn glide(&mut self, to: Point) {
+        let steps = ((self.pointer.distance(to) / 45.0) as u32).clamp(4, 10);
+        self.travel(to, steps);
+    }
+
+    fn down(&mut self) {
+        self.pressed = true;
+        self.events.push(Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)));
+    }
+
+    fn up(&mut self) {
+        self.pressed = false;
+        self.events.push(Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)));
+    }
+
+    fn click(&mut self, at: Point) {
+        self.glide(at);
+        self.wait(120);
+        self.down();
+        self.snap(140);
+        self.up();
+        self.snap(FRAME);
+        self.snap(FRAME);
+    }
+
+    /// Turn the wheel until these words are comfortably on show.
+    fn scroll_to(&mut self, words: &str) {
+        let (at, size) = self.page_window().expect("a page is open");
+        let y = self.place_of(words).1;
+        let most = (self.contents - size.height + 24.0).max(0.0);
+        let by = (y - size.height * 0.55).clamp(0.0, most) - self.scrolled;
+        if by.abs() < 24.0 {
+            return;
+        }
+        self.glide(Point::new(at.x + size.width / 2.0, at.y + size.height / 2.0));
+        let steps = 8;
+        for _ in 0..steps {
+            let delta = mouse::ScrollDelta::Pixels { x: 0.0, y: -by / steps as f32 };
+            self.events.push(Event::Mouse(mouse::Event::WheelScrolled { delta }));
+            self.scrolled += by / steps as f32;
+            self.snap(FRAME);
+        }
+        self.wait(200);
+    }
+
+    // ---- where things are ----
+
+    /// The middle of the stretch of the strip that answers like `wanted`.
+    fn on_strip(&self, wanted: impl Fn(&Action) -> bool) -> Point {
+        let (at, size) = self.strip_window();
+        let reading = reading(self.seconds(), self.fans);
+        let history = history(self.seconds(), self.fans);
+        let themes = self.styles();
+        let mut found = Vec::new();
+        let x = size.width / 2.0;
+        let mut y = 6.0;
+        while y < size.height {
+            let content = self.strip_view(self.chosen(&themes), &reading, &history, size);
+            let mut screen =
+                iced_test::Simulator::with_size(iced::Settings::default(), size, content);
+            screen.point_at(Point::new(x, y));
+            screen.simulate(iced_test::simulator::click());
+            if screen.into_messages().any(|action| wanted(&action)) {
+                found.push(y);
+            }
+            y += 6.0;
+        }
+        assert!(!found.is_empty(), "nothing on the strip answers like that");
+        Point::new(at.x + x, at.y + (found[0] + found[found.len() - 1]) / 2.0)
+    }
+
+    fn card(&self, card: Card) -> Point {
+        self.on_strip(|action| match action {
+            Action::Command(Command::ClockFormat) => card == Card::Clock,
+            Action::Command(Command::Dial(of)) => *of == card,
+            _ => false,
+        })
+    }
+
+    /// The ☰ button, or ✕ while the menu is open.
+    fn menu_button(&self) -> Point {
+        let (at, size) = self.strip_window();
+        if self.config().edge.is_vertical() {
+            Point::new(at.x + size.width / 2.0, at.y + size.height - cards::MARGIN - 13.0)
+        } else {
+            Point::new(at.x + size.width - cards::MARGIN - 17.0, at.y + size.height / 2.0)
+        }
+    }
+
+    fn page_button(&self, page: Page) -> Point {
+        let (at, size) = self.strip_window();
+        let vertical = self.config().edge.is_vertical();
+        let end = strip::button_end(page, self.fans, vertical);
+        if vertical {
+            Point::new(at.x + size.width / 2.0, at.y + size.height - end - 13.0)
+        } else {
+            Point::new(at.x + size.width - end - 32.0, at.y + size.height / 2.0)
+        }
+    }
+
+    /// The middle of the first words like these on the open page, before any
+    /// turning of it.
+    fn place_of(&self, words: &str) -> (f32, f32) {
+        let (page, _) = self.page.expect("a page is open");
+        let (_, size) = self.page_window().expect("a page is open");
+        let (themes, reading) = (self.styles(), reading(self.seconds(), self.fans));
+        let content = self.page_view(&themes, &reading, &[], page, SETTLED);
+        let mut screen = iced_test::Simulator::with_size(iced::Settings::default(), size, content);
+        let found = screen.find(words).unwrap_or_else(|_| panic!("no {words} on the page"));
+        let middle = found.bounds();
+        (middle.center_x(), middle.center_y())
+    }
+
+    /// Where those words are on the screen now.
+    fn label(&self, words: &str) -> Point {
+        let (at, size) = self.page_window().expect("a page is open");
+        let (x, y) = self.place_of(words);
+        let y = y - self.scrolled;
+        assert!(y > 0.0 && y < size.height, "{words} is scrolled off");
+        Point::new(at.x + x, at.y + y)
+    }
+
+    /// On the open page, `x` points across, level with some words and `down`
+    /// below them.
+    fn beside_label(&self, words: &str, x: f32, down: f32) -> Point {
+        let (at, _) = self.page_window().expect("a page is open");
+        Point::new(at.x + x, self.label(words).y + down)
+    }
+
+    fn open_menu(&mut self, page: Page) {
+        self.click(self.menu_button());
+        self.watch(320);
+        self.click(self.page_button(page));
+        self.watch(440);
+        assert!(self.page.is_some_and(|(open, _)| open == page), "{page:?} did not open");
+    }
+
+    fn close_menu(&mut self) {
+        self.click(self.menu_button());
+        assert!(self.menu.is_none(), "the menu did not close");
+    }
+
+    /// Save the list the script puts together.
+    fn finish(self, name: &str, percent: u32) {
+        let mut lines =
+            vec![format!("C {} {} {percent}", self.screen.width, self.screen.height)];
+        for (ms, layers) in self.frames {
+            lines.push(format!("F {ms}"));
+            lines.extend(layers);
+        }
+        std::fs::write(self.folder.path.join(format!("{name}.frames")), lines.join("\n"))
+            .expect("saving");
     }
 }
 
-fn side(theme: &str) -> Config {
+fn config(theme: &str, cards: &[Card], graphs: &[Card]) -> Config {
     Config {
         edge: Edge::Right,
         theme: theme.into(),
-        cards: [
-            Card::Clock,
-            Card::Media,
-            Card::Cpu,
-            Card::Gpu,
-            Card::Ram,
-            Card::Disk,
-            Card::Network,
-        ]
-        .into(),
-        graphs: vec![Card::Cpu, Card::Network],
+        cards: cards.to_vec(),
+        graphs: graphs.to_vec(),
         ..Config::default()
     }
 }
 
-/// One moment of an animation, for the script to put together.
-struct Frame {
-    strip: String,
-    /// The page's file, how far its bottom is above the strip's, and its height.
-    page: Option<(String, f32)>,
-    /// Where a click is shown, in points of the whole picture's right part:
-    /// from the strip's right edge and bottom.
-    click: Option<(f32, f32)>,
-    ms: u64,
+use Card::{Clock, Cpu, Disk as Drive, Gpu, Media, Network as Net, Processes, Ram, Uptime};
+
+const USUAL: [Card; 7] = [Clock, Media, Cpu, Gpu, Ram, Drive, Net];
+const MARGIN: f32 = 24.0;
+/// Room for a strip, a page beside it and a little around them.
+const WITH_PAGE: Size = Size::new(2.0 * MARGIN + 320.0 + GAP + 96.0, 920.0);
+
+fn menu(folder: &mut Folder) {
+    let mut w = World::new(folder, config("neon", &USUAL, &[Cpu, Net]), WITH_PAGE, MARGIN);
+    w.wait(900);
+    w.open_menu(Page::Cards);
+    w.wait(900);
+    w.click(w.page_button(Page::Themes));
+    w.watch(440);
+    w.wait(600);
+    // Two tiles of the page, as laid out in its six hundred points.
+    let (at, _) = w.page_window().expect("the themes page");
+    w.click(Point::new(at.x + 232.0, at.y + 406.0));
+    w.wait(1300);
+    w.click(Point::new(at.x + 82.0, at.y + 520.0));
+    w.wait(1300);
+    w.close_menu();
+    w.wait(900);
+    assert_eq!(w.config().theme, "arc");
+    w.finish("menu", 50);
 }
 
-fn manifest(folder: &Path, name: &str, frames: &[Frame]) {
-    let lines: Vec<String> = frames
+fn drag(folder: &mut Folder) {
+    let screen = Size::new(96.0 + 2.0 * MARGIN, 760.0);
+    let cards = [Clock, Cpu, Gpu, Ram, Drive, Net];
+    let mut w = World::new(folder, config("arc", &cards, &[Net]), screen, MARGIN);
+    w.wait(900);
+    let (cpu, ram, net) = (w.card(Cpu), w.card(Ram), w.card(Net));
+    // Where a card is picked up, and where it is carried to.
+    for (from, to) in [(ram, Point::new(cpu.x, cpu.y - 30.0)), (net, ram)] {
+        w.glide(from);
+        w.wait(300);
+        w.down();
+        w.watch(520);
+        w.travel(to, 24);
+        w.watch(240);
+        w.up();
+        w.watch(600);
+        w.wait(700);
+    }
+    assert_ne!(w.config().cards, cards.to_vec(), "nothing moved");
+    w.finish("drag", 75);
+}
+
+fn clicks(folder: &mut Folder) {
+    let screen = Size::new(96.0 + 2.0 * MARGIN, 700.0);
+    let cards = [Clock, Media, Cpu, Gpu, Ram];
+    let mut w = World::new(folder, config("neon", &cards, &[]), screen, MARGIN);
+    w.wait(900);
+    let cpu = w.card(Cpu);
+    for _ in 0..3 {
+        w.click(cpu);
+        w.wait(900);
+    }
+    let clock = w.card(Clock);
+    w.click(clock);
+    w.wait(900);
+    let pause = w.on_strip(|a| matches!(a, Action::Media(Control::PlayPause)));
+    w.click(pause);
+    w.wait(900);
+    w.click(pause);
+    w.wait(900);
+    assert!(w.config().clock_12h);
+    w.finish("clicks", 75);
+}
+
+fn views(folder: &mut Folder) {
+    let cards = [Clock, Media, Cpu, Gpu, Ram, Drive, Net, Uptime, Processes];
+    let mut w =
+        World::new(folder, config("synthwave", &cards, &[Cpu, Gpu, Net]), WITH_PAGE, MARGIN);
+    w.wait(1800);
+    w.open_menu(Page::Cards);
+    w.wait(500);
+    w.click(w.beside_label("Details under dials", 270.0, 0.0));
+    w.wait(800);
+    for words in ["CPU", "GPU"] {
+        w.scroll_to(words);
+        w.click(w.beside_label(words, 86.0, 64.0));
+        w.wait(350);
+    }
+    // Switch the busy ones off.
+    for words in ["Music", "Disk", "Network", "Uptime", "Top processes"] {
+        w.scroll_to(words);
+        w.click(w.beside_label(words, 201.0, 0.0));
+        w.wait(350);
+    }
+    w.close_menu();
+    w.wait(2500);
+    assert_eq!(w.config().cards, [Clock, Cpu, Gpu, Ram]);
+    assert!(!w.config().details);
+    assert!(!w.config().graphs.contains(&Cpu) && !w.config().graphs.contains(&Gpu));
+    w.finish("views", 50);
+}
+
+const DESK: Size = Size::new(1280.0, 800.0);
+
+fn edges(folder: &mut Folder) {
+    let mut w = World::new(folder, config("aurora", &USUAL, &[Cpu, Net]), DESK, 0.0);
+    w.wait(900);
+    w.open_menu(Page::Position);
+    w.wait(600);
+    for words in ["Bottom", "Left", "Top", "Right"] {
+        w.click(w.label(words));
+        w.wait(1400);
+    }
+    w.close_menu();
+    w.wait(900);
+    assert_eq!(w.config().edge, Edge::Right);
+    w.finish("edges", 40);
+}
+
+fn sizes(folder: &mut Folder) {
+    let screen = Size::new(720.0, 800.0);
+    let mut w = World::new(folder, config("lava", &USUAL, &[Cpu, Net]), screen, 0.0);
+    w.wait(900);
+    w.open_menu(Page::Position);
+    w.wait(500);
+    for words in ["XS", "M", "L", "XL", "S"] {
+        w.click(w.label(words));
+        w.wait(1400);
+    }
+    w.close_menu();
+    w.wait(900);
+    assert_eq!(w.config().thickness, 96);
+    w.finish("sizes", 50);
+}
+
+/// The Mac's slide, from `appkit.rs`: how long, and the easing curve.
+fn slide(w: &mut World<'_>, coming: bool) {
+    let (time, [x1, y1, x2, y2]) = if coming {
+        (240.0_f32, [0.16_f32, 1.0, 0.3, 1.0])
+    } else {
+        (170.0, [0.5, 0.0, 0.85, 0.4])
+    };
+    let bezier = |a: f32, b: f32, t: f32| {
+        3.0 * a * t * (1.0 - t) * (1.0 - t) + 3.0 * b * t * t * (1.0 - t) + t * t * t
+    };
+    let step = 20;
+    w.hidden = false;
+    for n in 1..=(time as u64 / step) {
+        let x = (n * step) as f32 / time;
+        // Find the point on the curve that far through the time.
+        let (mut low, mut high) = (0.0_f32, 1.0_f32);
+        for _ in 0..30 {
+            let middle = (low + high) / 2.0;
+            if bezier(x1, x2, middle) < x {
+                low = middle;
+            } else {
+                high = middle;
+            }
+        }
+        let done = bezier(y1, y2, low);
+        w.away = if coming { 1.0 - done } else { done };
+        w.snap(step);
+    }
+    w.away = if coming { 0.0 } else { 1.0 };
+    w.hidden = !coming;
+}
+
+const KEYS: &str = "control option E";
+
+fn hide(folder: &mut Folder) {
+    let screen = Size::new(560.0, 800.0);
+    let mut w = World::new(folder, config("sakura", &USUAL, &[Cpu, Net]), screen, 0.0);
+    w.wait(1200);
+    for _ in 0..2 {
+        for coming in [false, true] {
+            w.keys = Some(KEYS.into());
+            w.wait(350);
+            slide(&mut w, coming);
+            w.wait(300);
+            w.keys = None;
+            w.wait(800);
+        }
+    }
+    w.finish("hide", 50);
+}
+
+/// A plain window of no particular program, `wide` points across.
+fn plain_window(wide: f32) -> String {
+    format!("R 60 130 {wide} 440")
+}
+
+fn windows(folder: &mut Folder) {
+    let screen = Size::new(960.0, 800.0);
+    let mut w = World::new(folder, config("deep", &USUAL, &[Cpu, Net]), screen, 0.0);
+    // It reaches under the strip to the screen's edge.
+    let (under, beside) = (plain_window(900.0), plain_window(960.0 - 96.0 - 60.0));
+    w.under = vec![under.clone()];
+    w.wait(1200);
+    w.open_menu(Page::Position);
+    w.wait(500);
+    w.click(w.beside_label("Move windows out of the way", 270.0, 0.0));
+    w.wait(250);
+    w.under = vec![beside.clone()];
+    w.wait(1500);
+    w.close_menu();
+    w.wait(900);
+    // Hidden, the window goes back; shown, it makes room again.
+    w.pointing = false;
+    for coming in [false, true] {
+        w.keys = Some(KEYS.into());
+        w.wait(350);
+        slide(&mut w, coming);
+        w.wait(250);
+        w.under = vec![if coming { beside.clone() } else { under.clone() }];
+        w.wait(400);
+        w.keys = None;
+        w.wait(1100);
+    }
+    assert!(w.config().reserve);
+    w.finish("windows", 50);
+}
+
+fn settings(folder: &mut Folder) {
+    let screen = Size::new(520.0, WITH_PAGE.height);
+    let mut w = World::new(folder, config("samurai", &USUAL, &[Cpu, Net]), screen, MARGIN);
+    // Clear of the page and the strip.
+    w.keys_at = Point::new(200.0, 260.0);
+    w.wait(900);
+    w.open_menu(Page::Settings);
+    w.wait(500);
+    w.click(w.beside_label("Start when you log in", 270.0, 0.0));
+    w.wait(900);
+    w.click(w.label("Change"));
+    w.wait(900);
+    w.keys = Some("control option space".into());
+    w.wait(500);
+    w.listening = false;
+    w.hotkey = "Control + Option + Space".into();
+    w.wait(900);
+    w.keys = None;
+    w.wait(1400);
+    assert!(w.startup);
+    w.finish("settings", 50);
+}
+
+fn wallpaper(folder: &mut Folder) {
+    // A made-up wallpaper: a few big patches of colour.
+    let patches = [
+        (130.0, 180.0, 150.0, Rgb(0x1f, 0x8a, 0x8a)),
+        (90.0, 440.0, 160.0, Rgb(0xd9, 0x6c, 0x2f)),
+        (190.0, 690.0, 150.0, Rgb(0x8a, 0x3f, 0xb8)),
+    ];
+    let start = Config {
+        wallpaper_main: Some(patches[0].3.hex()),
+        wallpaper_second: Some(patches[0].3.hex()),
+        ..config("wallpaper", &[Clock, Cpu, Gpu, Ram], &[Cpu])
+    };
+    let screen = Size::new(820.0, 800.0);
+    let mut w = World::new(folder, start, screen, MARGIN);
+    w.under = patches
         .iter()
-        .map(|f| {
-            let page = f.page.as_ref().map_or("-".into(), |(file, end)| format!("{file}:{end}"));
-            let click = f.click.map_or("-".into(), |(x, y)| format!("{x}:{y}"));
-            format!("{} {page} {click} {}", f.strip, f.ms)
-        })
+        .map(|(x, y, r, colour)| format!("B {x} {y} {r} {}", colour.hex()))
         .collect();
-    std::fs::write(folder.join(format!("{name}.frames")), lines.join("\n")).expect("saving");
+    w.wait(900);
+    w.open_menu(Page::Themes);
+    w.wait(600);
+    for (patch, second) in [(1, false), (2, true), (0, false)] {
+        let words = if second { "Pick end colour" } else { "Pick main colour" };
+        w.click(w.label(words));
+        w.wait(300);
+        let (x, y, _, colour) = patches[patch];
+        w.click(Point::new(x, y));
+        w.controller.set_picked(second, colour);
+        w.wait(1500);
+    }
+    w.close_menu();
+    w.wait(900);
+    w.finish("wallpaper", 50);
 }
 
-/// ☰ pressed, the buttons fly in, the Themes page opens and two themes are
-/// tried.
-fn menu_animation(studio: &Studio) {
-    let size = Size::new(96.0, 873.0);
-    let mut frames = Vec::new();
-    let mut shots = 0;
-    let mut shot = |theme: &str, menu: Menu, click: Option<(f32, f32)>, ms: u64| {
-        let config = side(theme);
-        let strip = format!("menu-strip-{shots}");
-        studio.strip(&strip, &config, size, NOW, menu);
-        let page = menu.and_then(|(_, page)| page).map(|(page, since)| {
-            let file = format!("menu-page-{shots}");
-            studio.page(&file, &config, page, since);
-            (file, strip::button_end(page, false, true))
-        });
-        shots += 1;
-        frames.push(Frame { strip, page, click, ms });
-    };
-
-    // From the strip's right edge and bottom.
-    let bar = controls::bar_length(false, true);
-    let menu_button = (48.0, cards::MARGIN + bar / 2.0);
-    let themes_button = (48.0, strip::button_end(Page::Themes, false, true) + 13.0);
-    // Two tiles of the page, as laid out in its top six hundred points.
-    let end = strip::button_end(Page::Themes, false, true);
-    let tile = |x: f32, y: f32| {
-        (96.0 + 8.0 + panel::WIDTH as f32 - x, end + panel::HEIGHT as f32 - y)
-    };
-    let (sakura, arc) = (tile(232.0, 406.0), tile(82.0, 520.0));
-    let step = 33;
-
-    shot("neon", None, None, 900);
-    shot("neon", None, Some(menu_button), 350);
-    for ms in (0..300).step_by(step) {
-        shot("neon", Some((ms as u64, None)), None, step as u64);
+fn boost(folder: &mut Folder) {
+    let screen = Size::new(96.0 + 2.0 * MARGIN, 700.0);
+    let cards = [Clock, Cpu, Gpu, Card::Fans];
+    let mut w = World::new(folder, config("scanner", &cards, &[]), screen, MARGIN);
+    w.fans = true;
+    w.wait(1100);
+    let (at, size) = w.strip_window();
+    // The Boost button, above the auto switch and the menu button.
+    let button = Point::new(at.x + size.width / 2.0, at.y + size.height - cards::MARGIN - 66.0);
+    w.click(button);
+    for _ in 0..5 {
+        w.wait(700);
     }
-    shot("neon", Some((SETTLED, None)), None, 700);
-    shot("neon", Some((SETTLED, None)), Some(themes_button), 350);
-    let open = |since| Some((SETTLED, Some((Page::Themes, since))));
-    for ms in (0..450).step_by(step) {
-        shot("neon", open(ms as u64), None, step as u64);
-    }
-    shot("neon", open(SETTLED), None, 900);
-    shot("neon", open(SETTLED), Some(sakura), 350);
-    shot("sakura", open(SETTLED), None, 1400);
-    shot("sakura", open(SETTLED), Some(arc), 350);
-    shot("arc", open(SETTLED), None, 1800);
-    manifest(&studio.folder, "menu", &frames);
+    assert!(w.boost.is_some(), "Boost was not pressed");
+    w.click(button);
+    w.wait(1400);
+    w.finish("boost", 75);
 }
 
 /// Three strips side by side with their graphs moving.
-fn live_animation(studio: &Studio) {
-    let size = Size::new(96.0, 560.0);
+fn live(folder: &mut Folder) {
     let themes = ["arc", "lava", "sakura"];
-    for n in 0..60 {
-        for theme in themes {
-            let config = Config {
-                cards: [Card::Clock, Card::Cpu, Card::Gpu, Card::Network].into(),
-                graphs: vec![Card::Cpu, Card::Gpu, Card::Network],
-                ..side(theme)
-            };
-            studio.strip(&format!("live-{theme}-{n}"), &config, size, NOW + n as f64 / 10.0, None);
+    let size = Size::new(96.0, 560.0);
+    let mut together: Vec<Vec<String>> = vec![Vec::new(); 60];
+    for (i, theme) in themes.iter().enumerate() {
+        let graphs = [Cpu, Gpu, Net];
+        let mut w =
+            World::new(folder, config(theme, &[Clock, Cpu, Gpu, Net], &graphs), size, 0.0);
+        for _ in 0..60 {
+            w.snap(100);
+        }
+        let x = MARGIN + i as f32 * (size.width + 12.0);
+        for (frame, (_, layers)) in w.frames.iter().enumerate() {
+            let name = layers[0].split(' ').nth(1).expect("a window");
+            together[frame].push(format!("W {name} {x} {MARGIN}"));
         }
     }
+    let width = 2.0 * MARGIN + 3.0 * size.width + 2.0 * 12.0;
+    let mut lines = vec![format!("C {width} {} 50", size.height + 2.0 * MARGIN)];
+    for layers in together {
+        lines.push("F 100".into());
+        lines.extend(layers);
+    }
+    std::fs::write(folder.path.join("live.frames"), lines.join("\n")).expect("saving");
 }
+
+/// The still pictures, each one frame of its own.
+fn stills(folder: &mut Folder) {
+    // The strip with its menu open, for the top of the page.
+    let mut w = World::new(folder, config("arc", &USUAL, &[Cpu, Net]), WITH_PAGE, MARGIN);
+    w.menu = Some(0);
+    w.page = Some((Page::Cards, 0));
+    w.clock = SETTLED;
+    w.measure();
+    w.snap(0);
+    w.finish("hero", 100);
+
+    // Along the top of a screen.
+    let mut top = config("synthwave", &USUAL, &[]);
+    top.edge = Edge::Top;
+    let screen = Size::new(1200.0 + 2.0 * MARGIN, 96.0 + 2.0 * MARGIN);
+    let mut w = World::new(folder, top, screen, MARGIN);
+    w.snap(0);
+    w.finish("top", 75);
+
+    // Every theme.
+    let mut list = Vec::new();
+    for theme in edgemon_core::theme::all() {
+        let strip = Size::new(96.0, 560.0);
+        let cards = [Clock, Cpu, Gpu, Ram];
+        let mut w = World::new(folder, config(&theme.id, &cards, &[Cpu]), strip, 0.0);
+        w.snap(0);
+        let name = w.frames[0].1[0].split(' ').nth(1).expect("a window").to_string();
+        list.push(format!("{name} {}", theme.name));
+    }
+    std::fs::write(folder.path.join("themes.list"), list.join("\n")).expect("saving");
+}
+
+/// A named scene and what draws it.
+type Made = (&'static str, fn(&mut Folder));
 
 #[test]
 fn showcase() {
-    let Some(folder) = std::env::var_os("EDGEMON_SHOWCASE") else {
+    let Some(path) = std::env::var_os("EDGEMON_SHOWCASE") else {
         return;
     };
-    let (playing, cover) = song();
-    let studio = Studio {
-        folder: folder.into(),
-        styles: strip::styles(&Config::default()),
-        playing,
-        cover,
-    };
-
-    // The strip with its menu open, for the top of the page.
-    let config = side("arc");
-    let size = Size::new(96.0, 873.0);
-    let menu = Some((SETTLED, Some((Page::Cards, SETTLED))));
-    studio.strip("hero-strip", &config, size, NOW, menu);
-    studio.page("hero-page", &config, Page::Cards, SETTLED);
-    let end = strip::button_end(Page::Cards, false, true);
-    manifest(
-        &studio.folder,
-        "hero",
-        &[Frame {
-            strip: "hero-strip".into(),
-            page: Some(("hero-page".into(), end)),
-            click: None,
-            ms: 0,
-        }],
-    );
-
-    // Every theme.
-    for style in studio.styles.iter().filter(|s| s.id != edgemon_core::theme::WALLPAPER) {
-        let config = Config {
-            cards: [Card::Clock, Card::Cpu, Card::Gpu, Card::Ram].into(),
-            graphs: vec![Card::Cpu],
-            ..side(&style.id)
-        };
-        studio.strip(&format!("theme-{}", style.id), &config, Size::new(96.0, 560.0), NOW, None);
+    let mut folder = Folder { path: path.into(), saved: HashSet::new() };
+    let only = std::env::var("EDGEMON_ONLY").unwrap_or_default();
+    let all: [Made; 13] = [
+        ("stills", stills),
+        ("menu", menu),
+        ("drag", drag),
+        ("clicks", clicks),
+        ("views", views),
+        ("edges", edges),
+        ("sizes", sizes),
+        ("hide", hide),
+        ("windows", windows),
+        ("settings", settings),
+        ("wallpaper", wallpaper),
+        ("boost", boost),
+        ("live", live),
+    ];
+    for (name, make) in all {
+        if only.is_empty() || only.split(',').any(|wanted| wanted == name) {
+            println!("drawing {name}");
+            make(&mut folder);
+        }
     }
-    let titles: Vec<String> = edgemon_core::theme::all()
-        .iter()
-        .map(|t| format!("theme-{} {}", t.id, t.name))
-        .collect();
-    std::fs::write(studio.folder.join("themes.list"), titles.join("\n")).expect("saving");
-
-    // Along the top of a screen.
-    let config = Config {
-        edge: Edge::Top,
-        theme: "synthwave".into(),
-        graphs: Vec::new(),
-        ..side("synthwave")
-    };
-    studio.strip("top", &config, Size::new(1200.0, 96.0), NOW, None);
-
-    menu_animation(&studio);
-    live_animation(&studio);
 }

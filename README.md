@@ -1,8 +1,22 @@
 # <img src="assets/icon.png" width="40" alt=""> EdgeMon
 
-A slim system monitor that lives on the edge of your screen. Temperatures, load, memory, network and what's playing, in a strip you can theme, rearrange or tuck away with one key.
+**A lightweight system monitor that lives on the edge of your screen and barely touches what it is measuring.** Temperatures, load, memory, network and what's playing, in a slim strip you can theme, rearrange or tuck away with one key.
 
 For the Mac (Apple chips) and Linux (KDE Plasma on Wayland).
+
+## Light on your computer
+
+| On a MacBook Air M5 | Processor | Memory |
+|---|---|---|
+| Hidden | **0.00 %** | 28 MB |
+| Showing dials, in everyday use | **0.12 %** | 55 MB |
+| Showing three live graphs over theme artwork | **0.92 %** | 31 MB |
+
+- **A native app,** written in Rust. No browser engine or web view inside, and a download of a few megabytes.
+- **Does little on purpose:** it reads the sensors once a second, redraws only for what moves, and stops drawing when hidden.
+- **Graphs are the main cost.** With dials only, it hardly registers.
+
+<sub>60-second averages, as a share of the whole processor, counting the music helper. The busiest-programs card adds about 0.1 %, and an open Themes page with a moving graph can reach about 1.5 %. This release has not been measured on Linux yet; an earlier one without graphs used about 17 MB and 0.07 %.</sub>
 
 <p align="center">
   <img src="docs/media/hero.png" width="340" alt="EdgeMon on the right edge of a screen, with its Cards menu open">
@@ -17,11 +31,56 @@ For the Mac (Apple chips) and Linux (KDE Plasma on Wayland).
 - **16 themes,** ten with artwork behind the cards, plus one made from your wallpaper's colours.
 - **Any edge, five sizes:** left, right, top or bottom, or floating as a normal window.
 - **Out of your way:** hide and show it with a key, start it when you log in, and keep other windows from sliding underneath.
-- **Light:** it is built to stay under 1 % of the processor while showing. Hidden, it stops drawing.
 - **Fan boost (Linux):** one button for a louder fan profile, by hand or automatically when things get hot.
 
 <p align="center">
   <img src="docs/media/top.png" alt="EdgeMon along the top of a screen">
+</p>
+
+## See it work
+
+### Arrange it your way
+
+<table>
+  <tr>
+    <td align="center" width="33%"><img src="docs/media/drag.gif" width="200" alt="A card being held, lifted and dragged to a new place while the others slide out of its way"><br><b>Press and hold</b>, then drag a card</td>
+    <td align="center" width="33%"><img src="docs/media/clicks.gif" width="200" alt="A dial clicked through its readings, the clock switched to 12-hour and the music paused"><br><b>Click</b> a dial, the clock or the player</td>
+    <td align="center" width="33%"><img src="docs/media/boost.gif" width="200" alt="The Boost button pressed and counting down"><br><b>Fan boost</b> (Linux)</td>
+  </tr>
+</table>
+
+### Busy or clean
+
+<p align="center">
+  <img src="docs/media/views.gif" width="472" alt="A full strip with graphs and lists being trimmed down to a clock and three dials from the Cards menu">
+</p>
+
+### Any edge
+
+<p align="center">
+  <img src="docs/media/edges.gif" alt="The strip moving to the bottom, left, top and right of a screen">
+</p>
+
+### Any size, gone in a keystroke
+
+<p align="center">
+  <img src="docs/media/sizes.gif" width="460" alt="The strip stepping through its five sizes">
+  <img src="docs/media/hide.gif" width="360" alt="The strip sliding off the screen and back with a key">
+</p>
+
+### Keeps out of your way
+
+<p align="center">
+  <img src="docs/media/windows.gif" alt="A drawing of a window narrowing to make room for the strip, and widening again while the strip is hidden">
+  <br><sub>Other windows move out from under the strip, and back when you hide it. (The window here is a drawing.)</sub>
+</p>
+
+### Settings and wallpaper colours
+
+<p align="center">
+  <img src="docs/media/settings.gif" width="360" alt="Start at log in being switched on and the show and hide key being changed">
+  <img src="docs/media/wallpaper.gif" width="480" alt="Colours being picked from a wallpaper and the strip taking them on">
+  <br><sub>Start at log in and choose your own key, or pick colours off your wallpaper with your system's colour picker (not shown).</sub>
 </p>
 
 ## Themes
