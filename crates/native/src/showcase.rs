@@ -806,11 +806,12 @@ fn menu(folder: &mut Folder) {
     let (at, _) = w.page_window().expect("the themes page");
     w.click(Point::new(at.x + 232.0, at.y + 406.0));
     w.wait(1300);
+    assert_eq!(w.config().theme, "catppuccin-latte");
     w.click(Point::new(at.x + 82.0, at.y + 520.0));
     w.wait(1300);
     w.close_menu();
     w.wait(900);
-    assert_eq!(w.config().theme, "arc");
+    assert_eq!(w.config().theme, "jetbrains-dark");
     w.finish("menu", 50);
 }
 
