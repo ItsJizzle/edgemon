@@ -1,0 +1,19 @@
+{
+  "name": "JetBrains Dark",
+  "background": "#1e1f22",
+  "panel": "#2b2d30",
+  "border": "#393b40",
+  "text": "#dfe1e5",
+  "dim": "#9da0a8",
+  "track": "#43454a",
+  "arc_from": "#548af7",
+  "arc_to": "#a571e6",
+  "button": "#393b40",
+  "button_hover": "#43454a",
+  "glow": 0.0,
+  "corner": 8,
+  "arc_width": 1.0,
+  "segments": 0,
+  "round_ends": true,
+  "font": ""
+}

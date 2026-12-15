@@ -1153,17 +1153,20 @@ fn stills(folder: &mut Folder) {
     w.snap(0);
     w.finish("top", 75);
 
-    // Every theme.
-    let mut list = Vec::new();
+    // Every theme, those that match a code editor in a picture of their own.
+    let (mut list, mut editors) = (Vec::new(), Vec::new());
+    let editor = ["catppuccin-", "jetbrains-", "everforest-"];
     for theme in edgemon_core::theme::all() {
         let strip = Size::new(96.0, 560.0);
         let cards = [Clock, Cpu, Gpu, Ram];
         let mut w = World::new(folder, config(&theme.id, &cards, &[Cpu]), strip, 0.0);
         w.snap(0);
         let name = w.frames[0].1[0].split(' ').nth(1).expect("a window").to_string();
-        list.push(format!("{name} {}", theme.name));
+        let matches = editor.iter().any(|family| theme.id.starts_with(family));
+        if matches { &mut editors } else { &mut list }.push(format!("{name} {}", theme.name));
     }
     std::fs::write(folder.path.join("themes.list"), list.join("\n")).expect("saving");
+    std::fs::write(folder.path.join("editors.list"), editors.join("\n")).expect("saving");
 }
 
 /// A named scene and what draws it.

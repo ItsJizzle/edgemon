@@ -1,0 +1,19 @@
+{
+  "name": "Catppuccin Latte",
+  "background": "#e6e9ef",
+  "panel": "#eff1f5",
+  "border": "#ccd0da",
+  "text": "#4c4f69",
+  "dim": "#6c6f85",
+  "track": "#ccd0da",
+  "arc_from": "#8839ef",
+  "arc_to": "#1e66f5",
+  "button": "#dce0e8",
+  "button_hover": "#ccd0da",
+  "glow": 0.0,
+  "corner": 10,
+  "arc_width": 1.0,
+  "segments": 0,
+  "round_ends": true,
+  "font": ""
+}

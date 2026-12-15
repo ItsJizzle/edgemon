@@ -1,0 +1,19 @@
+{
+  "name": "Catppuccin Mocha",
+  "background": "#181825",
+  "panel": "#1e1e2e",
+  "border": "#313244",
+  "text": "#cdd6f4",
+  "dim": "#a6adc8",
+  "track": "#313244",
+  "arc_from": "#cba6f7",
+  "arc_to": "#89b4fa",
+  "button": "#313244",
+  "button_hover": "#45475a",
+  "glow": 0.0,
+  "corner": 10,
+  "arc_width": 1.0,
+  "segments": 0,
+  "round_ends": true,
+  "font": ""
+}

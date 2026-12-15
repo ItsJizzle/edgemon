@@ -1,0 +1,19 @@
+{
+  "name": "JetBrains Light",
+  "background": "#f7f8fa",
+  "panel": "#ffffff",
+  "border": "#dfe1e5",
+  "text": "#000000",
+  "dim": "#6c707e",
+  "track": "#dfe1e5",
+  "arc_from": "#3574f0",
+  "arc_to": "#834df0",
+  "button": "#ebecf0",
+  "button_hover": "#dfe1e5",
+  "glow": 0.0,
+  "corner": 8,
+  "arc_width": 1.0,
+  "segments": 0,
+  "round_ends": true,
+  "font": ""
+}

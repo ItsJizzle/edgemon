@@ -189,13 +189,13 @@ def still(raw, name):
     picture(windows, width, height, frames[0][1], BACKDROP, OUT / f"{name}.png")
 
 
-def themes(raw):
-    """Every theme as a strip with its name under it, eight across."""
-    listed = [line.split(" ", 1) for line in (raw / "themes.list").read_text().splitlines()]
-    across, k = 8, 1.5
+def themes(raw, name_of_list, across, gap=12):
+    """Each theme in a list as a strip with its name under it, `across` to a row."""
+    listed = [line.split(" ", 1) for line in (raw / f"{name_of_list}.list").read_text().splitlines()]
+    k = 1.5
     windows = Windows(raw, k)
     px = lambda n: round(n * k)
-    wide, tall, gap, label = 96, 560, 12, 30
+    wide, tall, label = 96, 560, 30
     rows = (len(listed) + across - 1) // across
     width = 24 * 2 + across * wide + (across - 1) * gap
     height = 24 * 2 + rows * (tall + label) + (rows - 1) * gap
@@ -218,7 +218,7 @@ def themes(raw):
             "-gravity", "NorthWest", "-annotate",
             f"+{px(x) + (px(wide) - int(text_width)) // 2}+{px(y + tall + 8)}", title,
         ]
-    magick(*args, OUT / "themes.png")
+    magick(*args, OUT / f"{name_of_list}.png")
 
 
 def main():
@@ -239,7 +239,8 @@ def main():
                 print(f"joining {made.stem}", flush=True)
                 animation(raw, raw, made.stem)
         if (raw / "themes.list").exists():
-            themes(raw)
+            themes(raw, "themes", 8)
+            themes(raw, "editors", 6, gap=36)
 
     total = 0
     for made in sorted(OUT.iterdir()):

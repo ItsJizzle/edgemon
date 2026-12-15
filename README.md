@@ -28,7 +28,7 @@ For the Mac (Apple chips) and Linux (KDE Plasma on Wayland).
 - **Live cards:** clock, music, CPU, GPU, memory, graphics memory, disk, network, fans, uptime and the busiest programs. Show the ones you want, in the order you want.
 - **Dials or graphs:** click a dial to step through temperature, load, clock speed and power, or turn it into a line graph of the last minute.
 - **Music controls:** title, artist, cover art and previous, play/pause, next.
-- **16 themes,** ten with artwork behind the cards, plus one made from your wallpaper's colours.
+- **22 themes:** ten with artwork behind the cards, six light and dark ones to sit beside your code editor, plus one made from your wallpaper's colours.
 - **Any edge, five sizes:** left, right, top or bottom, or floating as a normal window.
 - **Out of your way:** hide and show it with a key, start it when you log in, and keep other windows from sliding underneath.
 - **Fan control (Linux):** switch between the Modes you have saved in CoolerControl, and boost the fans by hand or automatically when things get hot.
@@ -86,7 +86,15 @@ For the Mac (Apple chips) and Linux (KDE Plasma on Wayland).
 ## Themes
 
 <p align="center">
-  <img src="docs/media/themes.png" alt="The sixteen themes side by side">
+  <img src="docs/media/themes.png" alt="Sixteen themes side by side">
+</p>
+
+### To match your editor
+
+Catppuccin, JetBrains and Everforest, each dark and light ([where the colours come from](themes/CREDITS.md)).
+
+<p align="center">
+  <img src="docs/media/editors.png" width="760" alt="Catppuccin Mocha and Latte, JetBrains Dark and Light, Everforest Dark and Light side by side">
 </p>
 
 <p align="center">

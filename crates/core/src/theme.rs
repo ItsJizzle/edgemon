@@ -1,4 +1,4 @@
-//! Themes are small data files. Sixteen are built in (the `themes` folder); more,
+//! Themes are small data files. Twenty-two are built in (the `themes` folder); more,
 //! or changed copies, go in `~/.config/edgemon/themes/<name>.json`.
 
 use std::path::{Path, PathBuf};
@@ -146,13 +146,19 @@ impl Default for Theme {
     }
 }
 
-const BUILT_IN: [(&str, &str); 16] = [
+const BUILT_IN: [(&str, &str); 22] = [
     ("neon", include_str!("../../../themes/neon.json")),
     ("cyberpunk", include_str!("../../../themes/cyberpunk.json")),
     ("phosphor", include_str!("../../../themes/phosphor.json")),
     ("dracula", include_str!("../../../themes/dracula.json")),
     ("amber", include_str!("../../../themes/amber.json")),
     ("mono", include_str!("../../../themes/mono.json")),
+    ("catppuccin-mocha", include_str!("../../../themes/catppuccin-mocha.json")),
+    ("catppuccin-latte", include_str!("../../../themes/catppuccin-latte.json")),
+    ("jetbrains-dark", include_str!("../../../themes/jetbrains-dark.json")),
+    ("jetbrains-light", include_str!("../../../themes/jetbrains-light.json")),
+    ("everforest-dark", include_str!("../../../themes/everforest-dark.json")),
+    ("everforest-light", include_str!("../../../themes/everforest-light.json")),
     ("crimson", include_str!("../../../themes/crimson.json")),
     ("sakura", include_str!("../../../themes/sakura.json")),
     ("arc", include_str!("../../../themes/arc.json")),
@@ -270,8 +276,9 @@ mod tests {
         assert_eq!(
             names,
             [
-                "Neon", "Cyberpunk", "Phosphor", "Dracula", "Amber VFD", "Mono", "Crimson",
-                "Sakura", "Arc HUD", "Night Scanner", "Samurai", "Lava", "Synthwave", "Aurora",
+                "Neon", "Cyberpunk", "Phosphor", "Dracula", "Amber VFD", "Mono",
+                "Catppuccin Mocha", "Catppuccin Latte", "JetBrains Dark", "JetBrains Light",
+                "Everforest Dark", "Everforest Light", "Crimson", "Sakura", "Arc HUD", "Night Scanner", "Samurai", "Lava", "Synthwave", "Aurora",
                 "Digital Rain", "Deep Sea"
             ]
         );
@@ -286,6 +293,25 @@ mod tests {
                 assert!(contrast(theme.text, surface) > 10.0, "{} text", theme.id);
                 assert!(contrast(theme.dim, surface) > 4.5, "{} dim", theme.id);
             }
+        }
+    }
+
+    #[test]
+    fn editor_themes_can_be_read_light_or_dark() {
+        let contrast = |a: Rgb, b: Rgb| {
+            let (a, b) = (a.luminance() + 0.05, b.luminance() + 0.05);
+            a.max(b) / a.min(b)
+        };
+        let editor = ["catppuccin-", "jetbrains-", "everforest-"];
+        let themes = with_folder(None);
+        let themes: Vec<_> =
+            themes.iter().filter(|t| editor.iter().any(|name| t.id.starts_with(name))).collect();
+        assert_eq!(themes.len(), 6);
+        for theme in themes {
+            for surface in [theme.panel, theme.button] {
+                assert!(contrast(theme.text, surface) > 4.5, "{} text", theme.id);
+            }
+            assert!(contrast(theme.dim, theme.panel) > 3.5, "{} dim", theme.id);
         }
     }
 
@@ -345,8 +371,8 @@ mod tests {
         std::fs::write(dir.join("broken.json"), "{").unwrap();
         let themes = with_folder(Some(&dir));
         std::fs::remove_dir_all(&dir).unwrap();
-        assert_eq!(themes.len(), 17);
+        assert_eq!(themes.len(), 23);
         assert_eq!(themes[0].name, "My neon");
-        assert_eq!((themes[16].id.as_str(), themes[16].text), ("zed", Rgb(1, 2, 3)));
+        assert_eq!((themes[22].id.as_str(), themes[22].text), ("zed", Rgb(1, 2, 3)));
     }
 }

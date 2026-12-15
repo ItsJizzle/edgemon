@@ -1,0 +1,19 @@
+{
+  "name": "Everforest Dark",
+  "background": "#232a2e",
+  "panel": "#2d353b",
+  "border": "#3d484d",
+  "text": "#d3c6aa",
+  "dim": "#9da9a0",
+  "track": "#475258",
+  "arc_from": "#a7c080",
+  "arc_to": "#7fbbb3",
+  "button": "#3d484d",
+  "button_hover": "#475258",
+  "glow": 0.0,
+  "corner": 10,
+  "arc_width": 1.0,
+  "segments": 0,
+  "round_ends": true,
+  "font": ""
+}

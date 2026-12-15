@@ -1,0 +1,19 @@
+{
+  "name": "Everforest Light",
+  "background": "#efebd4",
+  "panel": "#fdf6e3",
+  "border": "#e0dcc7",
+  "text": "#5c6a72",
+  "dim": "#6b7b6e",
+  "track": "#e6e2cc",
+  "arc_from": "#8da101",
+  "arc_to": "#35a77c",
+  "button": "#efebd4",
+  "button_hover": "#e0dcc7",
+  "glow": 0.0,
+  "corner": 10,
+  "arc_width": 1.0,
+  "segments": 0,
+  "round_ends": true,
+  "font": ""
+}
