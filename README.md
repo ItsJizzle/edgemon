@@ -12,11 +12,16 @@ For the Mac (Apple chips) and Linux (KDE Plasma on Wayland).
 | Showing dials, in everyday use | **0.12 %** | 55 MB |
 | Showing three live graphs over theme artwork | **0.92 %** | 31 MB |
 
+| On a Linux desktop (Bazzite, KDE Plasma) | Processor | Memory |
+|---|---|---|
+| Hidden | **0.00 %** | 21 MB |
+| Showing two live graphs, CPU and GPU | **0.19 %** | 22 MB |
+
 - **A native app,** written in Rust. No browser engine or web view inside, and a download of a few megabytes.
 - **Does little on purpose:** it reads the sensors once a second, redraws only for what moves, and stops drawing when hidden.
-- **Graphs are the main cost.** With dials only, it hardly registers.
+- **Graphs are the main cost on a Mac.** With dials only, it hardly registers.
 
-<sub>60-second averages, as a share of the whole processor, counting the music helper. The busiest-programs card adds about 0.1 %, and an open Themes page with a moving graph can reach about 1.5 %. This release has not been measured on Linux yet; an earlier one without graphs used about 17 MB and 0.07 %.</sub>
+<sub>60-second averages, as a share of the whole processor, counting the music helper. The busiest-programs card adds about 0.1 %, and an open Themes page with a moving graph can reach about 1.5 %. The busiest-programs and Themes figures are from the Mac.</sub>
 
 <p align="center">
   <img src="docs/media/hero.png" width="340" alt="EdgeMon on the right edge of a screen, with its Cards menu open">
