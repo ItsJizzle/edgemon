@@ -113,6 +113,8 @@ If a second warning names `media.dylib`, allow it in the same place, then quit E
 
 ### Linux
 
+If you already run EdgeMon from the source folder, quit that first, or opening the download just brings up the old one.
+
 1. Right-click the downloaded file > **Properties > Permissions**, and tick the box that lets it run as a program.
 2. Double-click it. The strip appears, and EdgeMon adds itself to your application menu.
 3. Keep the file where it is. If you move it, double-click it once so the menu finds it again.
