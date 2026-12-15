@@ -5,6 +5,7 @@
 use std::time::Instant;
 
 use edgemon_core::config::{Card, Config, Dial, THICKNESS};
+use edgemon_core::fans::FanState;
 use edgemon_core::sensors::Reading;
 use edgemon_core::theme::WALLPAPER;
 use edgemon_core::{Command, Edge, Page};
@@ -72,8 +73,8 @@ pub struct Scene<'a> {
     /// EdgeMon starts when you log in.
     pub startup: bool,
     pub shortcut: Shortcut,
-    /// Fan control is set up.
-    pub fans: bool,
+    /// The fans, when fan control is set up.
+    pub fans: Option<&'a FanState>,
 }
 
 /// How many blocks can be seen at once; those further down do not need to take
@@ -498,6 +499,28 @@ fn position_page<'a>(scene: &Scene) -> Vec<Element<'a, Action>> {
     page
 }
 
+/// Every Mode saved in CoolerControl, the one that is on ringed.
+fn fan_modes<'a>(look: &Style, fans: &FanState) -> Element<'a, Action> {
+    let mut list = Column::new().spacing(4);
+    for mode in &fans.modes {
+        let chosen = fans.active.as_deref() == Some(mode.uid.as_str());
+        let message = match chosen {
+            true => Action::Redraw,
+            false => Action::FanMode(mode.uid.clone()),
+        };
+        list = list.push(chip(look, &mode.name, chosen, Length::Fill, message));
+    }
+    if fans.refused {
+        list = list.push(hint(
+            look,
+            "CoolerControl did not switch. Check EdgeMon's token has Write Access.",
+        ));
+    } else if fans.active.is_none() {
+        list = list.push(hint(look, "Fans were changed by hand: no Mode is on."));
+    }
+    list.into()
+}
+
 fn settings_page<'a>(scene: &Scene) -> Vec<Element<'a, Action>> {
     let look = scene.look;
     let config = scene.config;
@@ -545,10 +568,13 @@ fn settings_page<'a>(scene: &Scene) -> Vec<Element<'a, Action>> {
         section(look, "Show or hide key", plate(look, key.into())),
         section(look, "Clock", choose(look, vec![clock("24-hour", false), clock("12-hour", true)])),
     ];
-    if scene.fans {
-        let toggle = Action::Command(Command::FanAuto);
-        let boost = plate(look, switch(look, "Boost by itself when hot", config.fan_auto, toggle));
-        page.push(section(look, "Fans", boost));
+    if let Some(fans) = scene.fans {
+        page.push(section(look, "Fan Mode", fan_modes(look, fans)));
+        if fans.can_boost {
+            let toggle = Action::Command(Command::FanAuto);
+            let boost = switch(look, "Boost by itself when hot", config.fan_auto, toggle);
+            page.push(plate(look, boost));
+        }
     }
     page.push(chip(look, "Quit EdgeMon", false, Length::Fill, Action::Command(Command::Quit)));
     page.push(hint(look, concat!("EdgeMon ", env!("CARGO_PKG_VERSION"))));
@@ -559,6 +585,7 @@ fn settings_page<'a>(scene: &Scene) -> Vec<Element<'a, Action>> {
 mod tests {
     use super::*;
     use crate::strip;
+    use edgemon_core::fans::FanMode;
     use iced::{Point, Size, Theme};
 
     fn mock() -> Reading {
@@ -593,7 +620,19 @@ mod tests {
                 problem: None,
                 change: Change::Here { reset: true },
             },
-            fans: true,
+            // As with three Modes saved, the first one on.
+            fans: Some(Box::leak(Box::new(fans()))),
+        }
+    }
+
+    fn fans() -> FanState {
+        let mode = |name: &str| FanMode { uid: name.into(), name: name.into() };
+        FanState {
+            ready: true,
+            modes: ["Standard", "Boost", "Quiet night"].map(mode).to_vec(),
+            active: Some("Standard".into()),
+            can_boost: true,
+            ..FanState::default()
         }
     }
 
@@ -699,6 +738,15 @@ mod tests {
         for art in ["crimson", "lava"] {
             shot(&format!("panel-{art}.png"), &Config { theme: art.into(), ..Config::default() });
         }
+        // Settings at its full height, with the fan Modes at the end.
+        let config = Config::default();
+        let themes = strip::styles(&config);
+        let size = Size::new(WIDTH as f32, 640.0);
+        let page = view(scene(&config, &themes, &reading, &screens, Page::Settings));
+        let mut screen = iced_test::Simulator::with_size(iced::Settings::default(), size, page);
+        let drawn = screen.snapshot(&Theme::Dark).expect("drawing");
+        let file = std::path::Path::new(&folder).join("panel-settings.png");
+        assert!(drawn.matches_image(file).expect("saving"));
         // Every preview, without the scrolling that hides most of them.
         let config = Config { theme: "sakura".into(), ..Config::default() };
         let themes = strip::styles(&config);

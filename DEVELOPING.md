@@ -73,6 +73,10 @@ On Bazzite, the scripts notice if they were started from another distrobox and r
 | **Settings > Start when you log in**, then log out and in | EdgeMon starts by itself |
 | Play something | Title, artist, art and working buttons |
 | Linux: **Boost**, then quit EdgeMon | The fans go up, then the old Mode returns |
+| Linux: the Mode button under **FANS** | Each press goes to your next Mode, leaving out Boost; CoolerControl shows the same one on |
+| Linux: **Settings > Fan Mode** | Every Mode you saved, the current one ringed; picking one switches |
+| Linux: save a new Mode in CoolerControl | It appears in that list within a few seconds |
+| Linux: **Boost**, then pick a Mode | The countdown stops and your pick stays |
 
 ## Mac app and signing
 

@@ -39,6 +39,10 @@ fn server(active: &str) -> (String, Server) {
                     {"uid":"b","name":"Boost","device_settings":[]},
                     {"uid":"k","name":"Stock","device_settings":[]}]}"#
                     .to_string(),
+                // Null once settings are changed by hand.
+                ("GET", "/modes-active") if state.0.is_empty() => {
+                    r#"{"current_mode_uid":null}"#.to_string()
+                }
                 ("GET", "/modes-active") => format!(r#"{{"current_mode_uid":"{}"}}"#, state.0),
                 ("POST", path) => {
                     let uid = path.trim_start_matches("/modes-active/").to_string();
@@ -77,7 +81,7 @@ fn boost_goes_back_to_the_mode_that_was_on() {
     let (mut driver, timers) = test_driver(&address, "back");
     let start = Instant::now();
     driver.check();
-    assert!(driver.ready);
+    assert!(driver.ready());
     driver.step(start);
     assert!(server.lock().unwrap().1.is_empty(), "nothing is switched unasked");
 
@@ -126,9 +130,86 @@ fn a_bad_token_boosts_nothing() {
     let (mut driver, _) = test_driver(&address, "token");
     driver.client.token = "wrong".into();
     driver.check();
-    assert!(!driver.ready);
+    assert!(!driver.ready());
     driver.fans.boost(Instant::now(), 60 * SECOND);
     driver.step(Instant::now());
     assert!(!driver.boosting);
     assert!(server.lock().unwrap().1.is_empty());
+}
+
+#[test]
+fn every_mode_is_listed_and_can_be_picked() {
+    let (address, server) = server("s");
+    let (mut driver, _) = test_driver(&address, "pick");
+    driver.check();
+    let state = driver.state(Instant::now());
+    let names: Vec<&str> = state.modes.iter().map(|m| m.name.as_str()).collect();
+    assert_eq!(names, ["Standard", "Boost", "Stock"]);
+    assert_eq!(state.mode_name(), "Standard");
+    assert!(state.ready && state.can_boost);
+
+    driver.pick("k").unwrap();
+    assert_eq!(driver.state(Instant::now()).mode_name(), "Stock");
+    // The next one passes over Boost, which has its own button.
+    driver.pick_next().unwrap();
+    driver.pick_next().unwrap();
+    assert_eq!(server.lock().unwrap().1, ["k", "s", "k"]);
+}
+
+#[test]
+fn picking_a_mode_ends_a_boost_and_is_not_undone() {
+    let (address, server) = server("s");
+    let (mut driver, timers) = test_driver(&address, "over");
+    let start = Instant::now();
+    driver.check();
+    driver.fans.rule = Some(Rule { on_at: 80.0, off_at: 70.0, hold: RULE_HOLD });
+    driver.reading = Some(90.0);
+    driver.step(start);
+    assert!(driver.boosting);
+
+    driver.pick("k").unwrap();
+    assert!(!driver.boosting && !driver.marker.exists());
+    assert_eq!(timers.lock().unwrap().last(), Some(&None));
+    // Still hot, long after: the automatic rule keeps out of the way.
+    driver.step(start + 600 * SECOND);
+    assert_eq!(server.lock().unwrap().1, ["b", "k"]);
+}
+
+#[test]
+fn a_mode_picked_in_coolercontrol_is_noticed() {
+    let (address, server) = server("s");
+    let (mut driver, _) = test_driver(&address, "over-there");
+    driver.check();
+    driver.fans.boost(Instant::now(), 60 * SECOND);
+    driver.step(Instant::now());
+    server.lock().unwrap().0 = "k".into();
+    driver.check();
+    assert_eq!(driver.state(Instant::now()).mode_name(), "Stock");
+    assert!(!driver.boosting && !driver.marker.exists());
+    driver.step(Instant::now());
+    assert_eq!(server.lock().unwrap().1, ["b"]);
+}
+
+#[test]
+fn a_boost_with_no_mode_on_goes_back_to_the_usual_one() {
+    let (address, server) = server("k");
+    let (mut driver, _) = test_driver(&address, "usual");
+    let start = Instant::now();
+    driver.check();
+    // Fans changed by hand over there: CoolerControl says no Mode is on.
+    server.lock().unwrap().0 = String::new();
+    driver.fans.boost(start, 60 * SECOND);
+    driver.step(start);
+    driver.step(start + 61 * SECOND);
+    assert_eq!(server.lock().unwrap().1, ["b", "k"]);
+}
+
+#[test]
+fn a_switch_that_is_refused_is_reported() {
+    let (address, _) = server("s");
+    let (mut driver, _) = test_driver(&address, "refused");
+    driver.check();
+    driver.client.token = "read-only".into();
+    assert!(driver.pick("k").is_err());
+    assert_eq!(driver.state(Instant::now()).mode_name(), "Standard");
 }

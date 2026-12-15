@@ -61,6 +61,7 @@ Options (with EdgeMon already running, these control it):
   --clock         the clock in 24 or 12 hours (or click it)
   --boost         fan boost on/off (needs CoolerControl set up)
   --fan-auto      boost by itself when hot, on/off
+  --next-fan-mode switch to your next CoolerControl Mode
   --fan-restore   end a boost left on by a crash
   --card-up NAME  move a card one place earlier
   --quit

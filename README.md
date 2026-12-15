@@ -31,7 +31,7 @@ For the Mac (Apple chips) and Linux (KDE Plasma on Wayland).
 - **16 themes,** ten with artwork behind the cards, plus one made from your wallpaper's colours.
 - **Any edge, five sizes:** left, right, top or bottom, or floating as a normal window.
 - **Out of your way:** hide and show it with a key, start it when you log in, and keep other windows from sliding underneath.
-- **Fan boost (Linux):** one button for a louder fan profile, by hand or automatically when things get hot.
+- **Fan control (Linux):** switch between the Modes you have saved in CoolerControl, and boost the fans by hand or automatically when things get hot.
 
 <p align="center">
   <img src="docs/media/top.png" alt="EdgeMon along the top of a screen">
@@ -45,7 +45,7 @@ For the Mac (Apple chips) and Linux (KDE Plasma on Wayland).
   <tr>
     <td align="center" width="33%"><img src="docs/media/drag.gif" width="200" alt="A card being held, lifted and dragged to a new place while the others slide out of its way"><br><b>Press and hold</b>, then drag a card</td>
     <td align="center" width="33%"><img src="docs/media/clicks.gif" width="200" alt="A dial clicked through its readings, the clock switched to 12-hour and the music paused"><br><b>Click</b> a dial, the clock or the player</td>
-    <td align="center" width="33%"><img src="docs/media/boost.gif" width="200" alt="The Boost button pressed and counting down"><br><b>Fan boost</b> (Linux)</td>
+    <td align="center" width="33%"><img src="docs/media/boost.gif" width="200" alt="The fan Mode button stepping through three Modes, then Boost pressed and counting down"><br><b>Fan Modes and boost</b> (Linux)</td>
   </tr>
 </table>
 
@@ -128,7 +128,7 @@ Press **☰** on the strip to open the menu, then pick a page.
 | **Cards** | Switch cards on or off, move them up or down, choose what each dial reads and whether it is a dial or a graph |
 | **Themes** | Every theme. **Wallpaper** lets you pick one or two colours off your desktop |
 | **Position** | Screen edge, docked or floating, size, which monitor, keeping windows clear, and hiding the strip |
-| **Settings** | Start when you log in, the show/hide key, 12 or 24-hour clock, auto boost, quit |
+| **Settings** | Start when you log in, the show/hide key, 12 or 24-hour clock, fan Mode and auto boost (Linux), quit |
 
 On the strip itself:
 
@@ -136,11 +136,13 @@ On the strip itself:
 - **Press and hold a card,** then drag it to a new place.
 - **Control + Option + E** (Mac) or **Ctrl + Alt + E** (Linux) hides and shows it. Change the key under **Settings**.
 
-## Fan boost on Linux
+## Fan control on Linux
 
 This is optional, and Linux only. A Mac shows fan speeds (if it has fans) but never controls them.
 
-EdgeMon does not set fan speeds itself. [CoolerControl](https://gitlab.com/coolercontrol/coolercontrol) owns the fans, and you set it up separately. EdgeMon only switches between two Modes you save there.
+EdgeMon does not set fan speeds itself. [CoolerControl](https://gitlab.com/coolercontrol/coolercontrol) owns the fans, and you set it up separately. EdgeMon lists the **Modes** you save there and switches between them.
+
+A Mode is a saved set of what every fan and pump is doing. A CoolerControl *Profile* is one fan curve; to switch between sets of curves, give your fans the profiles you want and save that as a Mode. A Mode points at its profiles rather than copying them, so editing a profile changes every Mode that uses it.
 
 1. Install CoolerControl. On Bazzite:
 
@@ -149,8 +151,8 @@ EdgeMon does not set fan speeds itself. [CoolerControl](https://gitlab.com/coole
    ```
 
 2. Open CoolerControl at http://localhost:11987.
-3. Set your fans the way you want them day to day, and save that as a Mode named `Standard`.
-4. Turn the fans up and save that as a Mode named `Boost`.
+3. Set your fans the way you want them day to day, and save that as a Mode. Do the same for each other setup you want, such as quiet or gaming. Name them as you like.
+4. For the Boost button, turn the fans up and save one more Mode named `Boost`. Skip this if you only want to switch Modes.
 5. Make an access token with **Write Access**, and copy it.
 6. Run this, paste the token and press Enter. It is not shown, and only your user can read the saved file.
 
@@ -158,9 +160,13 @@ EdgeMon does not set fan speeds itself. [CoolerControl](https://gitlab.com/coole
    mkdir -p ~/.config/edgemon && (umask 077; read -rsp "Paste the token, then press Enter: " t && printf '%s\n' "$t" > ~/.config/edgemon/coolercontrol-token) && echo Saved
    ```
 
-7. Quit EdgeMon and open it again. A **Boost** button appears next to **☰**.
+7. Quit EdgeMon and open it again. A **FANS** button showing the current Mode appears next to **☰**.
 
-**Boost** runs the `Boost` Mode for 10 minutes; press it again to stop early. **Settings > Boost by itself when hot** starts it when the CPU or GPU reaches 80 °C and ends it once both are 70 °C or lower. When a boost ends, or you quit EdgeMon during one, the Mode you were on before comes back. If EdgeMon crashes, it comes back once the boost's time is up.
+**The Mode button** switches to your next Mode. **Settings > Fan Mode** lists them all, to pick one directly. Picking `Boost` from that list leaves it on until you pick another. Modes you add or change in CoolerControl show up within a few seconds. It reads **Custom** when you have changed fans by hand in CoolerControl and no Mode is on.
+
+**Boost** runs the `Boost` Mode for 10 minutes; press it again to stop early. **Settings > Boost by itself when hot** starts it when the CPU or GPU reaches 80 °C and ends it once both are 70 °C or lower. When a boost ends, or you quit EdgeMon during one, the Mode you were on before comes back. If EdgeMon crashes, it comes back once the boost's time is up. Picking a Mode yourself, here or in CoolerControl, ends the boost, and the automatic boost waits until things have cooled.
+
+To switch Modes from the keyboard, add a command in **System Settings > Keyboard > Shortcuts** that runs the AppImage with `--next-fan-mode` on the end.
 
 Motherboard fan speeds missing? On some boards this loads the driver until the next restart:
 
@@ -189,8 +195,8 @@ If **Move windows out of the way** stops working after an update, remove EdgeMon
 |---|---|---|---|---|
 | The **run as a program** tick box (a step, not a prompt) | Once for each download | Letting the file run | Linux does not run downloaded files until you say so | EdgeMon does not open |
 | Your desktop asking about a keyboard shortcut | It may appear the first time EdgeMon starts | The show/hide key | Wayland does not let an app take keys by itself; the desktop grants them | No key; use the menu, or set your own shortcut as below |
-| A CoolerControl **access token with Write Access** (you create it) | Only if you want fan boost | Switching between your saved Modes | Changing a Mode is a change, so read access is not enough | No Boost button; fan speeds still show |
-| Your password, from `ujust` | Only if it asks while installing CoolerControl | Installing CoolerControl | It is a system service | No fan boost |
+| A CoolerControl **access token with Write Access** (you create it) | Only if you want fan control | Switching between your saved Modes | Changing a Mode is a change, so read access is not enough | No fan buttons; fan speeds still show |
+| Your password, from `ujust` | Only if it asks while installing CoolerControl | Installing CoolerControl | It is a system service | No fan control |
 
 To set the shortcut yourself, add a command in **System Settings > Keyboard > Shortcuts** that runs the AppImage with `--toggle` on the end.
 
@@ -202,7 +208,7 @@ To set the shortcut yourself, add a command in **System Settings > Keyboard > Sh
 
 ## Privacy
 
-EdgeMon has no accounts, no telemetry and no update check. Readings and settings stay on your computer. It goes online for one thing only: on Linux, fetching Spotify's cover art from Spotify's picture server (`i.scdn.co`). Fan boost talks to CoolerControl on your own computer.
+EdgeMon has no accounts, no telemetry and no update check. Readings and settings stay on your computer. It goes online for one thing only: on Linux, fetching Spotify's cover art from Spotify's picture server (`i.scdn.co`). Fan control talks to CoolerControl on your own computer.
 
 ## Updating and removing
 

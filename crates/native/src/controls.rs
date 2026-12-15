@@ -1,6 +1,6 @@
 //! Buttons: the bar pinned to the end of the strip, and the theme tiles.
 
-use iced::widget::{button, canvas, column, container, float, text, Row};
+use iced::widget::{button, canvas, column, container, float, row, text, Row};
 use iced::{Alignment, Border, Element, Length, Theme, Vector};
 
 use crate::art;
@@ -73,27 +73,52 @@ fn labelled<'a, M: Clone + 'a>(
         .into()
 }
 
-/// The fan buttons, when CoolerControl is set up.
 pub struct FanButtons<M> {
-    /// "Boost", or the time left.
-    pub label: String,
+    /// The fan Mode that is on; a press goes on to the next.
+    pub mode: String,
+    pub next_mode: M,
+    /// The Boost button's label and message, when there is a Mode of that name.
+    pub boost: Option<(String, M)>,
     pub auto: bool,
-    pub boost: M,
     pub toggle_auto: M,
 }
 
-/// Width of the bar at the end of a top or bottom strip.
+/// Which fan buttons the bar at the end holds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FanBar {
+    None,
+    /// The Mode button alone.
+    Modes,
+    /// The Mode, Boost and automatic buttons.
+    Boost,
+}
+
+/// Width of the bar at the end of a top or bottom strip, or of each of its two
+/// columns when there are four buttons.
 const BAR_WIDTH: f32 = 76.0;
 const MENU_HEIGHT: f32 = 26.0;
+/// Longest Mode name shown whole on the strip.
+const NAME: usize = 12;
 
 /// How much of the strip's length the pinned bar takes.
-pub fn bar_length(fans: bool, vertical: bool) -> f32 {
+pub fn bar_length(fans: FanBar, vertical: bool) -> f32 {
     match (vertical, fans) {
-        (true, true) => 11.0 + 24.0 + 22.0 + MENU_HEIGHT + 3.0 * 3.0,
-        (true, false) => MENU_HEIGHT,
-        (false, true) => BAR_WIDTH,
-        (false, false) => 34.0,
+        (true, FanBar::Boost) => 11.0 + 22.0 + 24.0 + 22.0 + MENU_HEIGHT + 4.0 * 3.0,
+        (true, FanBar::Modes) => 11.0 + 22.0 + MENU_HEIGHT + 2.0 * 3.0,
+        (true, FanBar::None) => MENU_HEIGHT,
+        (false, FanBar::Boost) => 2.0 * BAR_WIDTH + 2.0,
+        (false, FanBar::Modes) => BAR_WIDTH,
+        (false, FanBar::None) => 34.0,
     }
+}
+
+/// A Mode's name, cut short if a button could not hold it.
+fn short(name: &str) -> String {
+    if name.chars().count() <= NAME {
+        return name.to_string();
+    }
+    let start: String = name.chars().take(NAME - 1).collect();
+    format!("{}…", start.trim_end())
 }
 
 /// The bar that stays put: fan controls, then the menu button.
@@ -116,25 +141,34 @@ pub fn bar<'a, M: Clone + 'a>(
         };
     };
     let auto = if fans.auto { "Auto boost: on" } else { "Auto boost: off" };
+    let name = short(&fans.mode);
+    // Without a Boost button, the Mode button is the one that says "fans".
+    let mark = fans.boost.is_none().then_some(Icon::Fan);
+    let mode = |size| labelled(look, mark, &name, true, size, fans.next_mode.clone());
+    let boost = |press, switch| {
+        let (label, message) = fans.boost.clone()?;
+        let button = labelled(look, Some(Icon::Fan), &label, true, press, message);
+        let toggle = fans.toggle_auto.clone();
+        Some((button, labelled(look, None, auto, fans.auto, switch, toggle)))
+    };
     if vertical {
-        column![
+        let mut bar = column![
             text("FANS").size(9).font(look.font).color(look.dim).height(11),
-            labelled(look, Some(Icon::Fan), &fans.label, true, (cross, 24.0), fans.boost),
-            labelled(look, None, auto, fans.auto, (cross, 22.0), fans.toggle_auto),
-            menu_button((cross, MENU_HEIGHT)),
+            mode((cross, 22.0)),
         ]
         .spacing(3)
-        .align_x(Alignment::Center)
-        .into()
+        .align_x(Alignment::Center);
+        if let Some((button, auto)) = boost((cross, 24.0), (cross, 22.0)) {
+            bar = bar.push(button).push(auto);
+        }
+        bar.push(menu_button((cross, MENU_HEIGHT))).into()
     } else {
-        let height = ((cross - 4.0) / 3.0).max(12.0);
-        column![
-            labelled(look, Some(Icon::Fan), &fans.label, true, (BAR_WIDTH, height), fans.boost),
-            labelled(look, None, auto, fans.auto, (BAR_WIDTH, height), fans.toggle_auto),
-            menu_button((BAR_WIDTH, height)),
-        ]
-        .spacing(2)
-        .into()
+        let size = (BAR_WIDTH, ((cross - 2.0) / 2.0).max(12.0));
+        let last = column![mode(size), menu_button(size)].spacing(2);
+        match boost(size, size) {
+            Some((button, auto)) => row![column![button, auto].spacing(2), last].spacing(2).into(),
+            None => last.into(),
+        }
     }
 }
 

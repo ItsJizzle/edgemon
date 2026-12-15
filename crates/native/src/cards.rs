@@ -1434,7 +1434,7 @@ fn cyber_panel(frame: &mut canvas::Frame, style: &Style, width: f32, height: f32
 mod tests {
     use super::*;
     use iced::widget::{Column, Row};
-    use crate::controls::{self, FanButtons};
+    use crate::controls::{self, FanBar, FanButtons};
     use edgemon_core::sensors::{Mock, Sensors};
 
     fn names(panels: &[Panel]) -> Vec<&str> {
@@ -1656,12 +1656,13 @@ mod tests {
         vertical: bool,
     ) -> Element<'a, ()> {
         let fans = Some(FanButtons {
-            label: "Boost".into(),
+            mode: "Standard".into(),
+            next_mode: (),
+            boost: Some(("Boost".into(), ())),
             auto: false,
-            boost: (),
             toggle_auto: (),
         });
-        let room = along - controls::bar_length(true, vertical) - GAP;
+        let room = along - controls::bar_length(FanBar::Boost, vertical) - GAP;
         let bar = controls::bar(style, fans, false, (), cross, vertical);
         let body: Element<'a, ()> =
             view(grid(all(reading), cross, room, vertical), style, art, vertical, |_| (), |_, _| (), |_| ());
@@ -1716,7 +1717,7 @@ mod tests {
             [96.0_f32, 140.0, 210.0, 280.0].map(|width| (config.clone(), width))
         });
         let strips = sets.map(|(config, width)| {
-            let (cross, room) = (width - 8.0, 792.0 - controls::bar_length(false, true) - GAP);
+            let (cross, room) = (width - 8.0, 792.0 - controls::bar_length(FanBar::None, true) - GAP);
             let panels = panels(&reading, &config, Some(&song), None);
             let cards =
                 view::<()>(grid(panels, cross, room, true), &styles[1], art, true, |_| (), |_, _| (), |_| ());

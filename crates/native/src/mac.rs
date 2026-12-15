@@ -21,6 +21,7 @@ use iced::{keyboard, window, Color, Element, Length, Size, Subscription, Task};
 use crate::appkit::{self, Place, Show};
 use crate::art;
 use crate::cards::{self, Style};
+use crate::controls::FanBar;
 use crate::panel::{self, Change};
 use crate::room::{self, Rect, Room, Space};
 use crate::shortcut::{self, Keys, Press};
@@ -100,6 +101,8 @@ impl From<Action> for Message {
             Action::Dial(card, dial) => Self::Dial(card, dial),
             Action::Startup(on) => Self::Startup(on),
             Action::Shortcut(key) => Self::Shortcut(key),
+            // No fan control here.
+            Action::FanMode(_) => Self::Redraw,
             Action::Redraw => Self::Redraw,
             Action::Command(command) => Self::Command(command),
             Action::Media(control) => Self::Media(control),
@@ -412,7 +415,7 @@ impl App {
         };
         let place = self.place();
         let size = (f64::from(panel::WIDTH), f64::from(self.height));
-        let end = f64::from(strip::button_end(self.page, false, place.edge.is_vertical()));
+        let end = f64::from(strip::button_end(self.page, FanBar::None, place.edge.is_vertical()));
         window::run(strip, |window| appkit::frame_of(window)).then(move |strip| {
             let place = place.clone();
             window::run(panel, move |window| {
@@ -784,7 +787,7 @@ impl App {
                 problem: self.problem.clone(),
                 change: Change::Here { reset: saved != shortcut::usual() },
             },
-            fans: false,
+            fans: None,
         }
     }
 }

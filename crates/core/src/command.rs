@@ -69,6 +69,8 @@ pub enum Command {
     Boost,
     /// Boost by itself when hot, on or off.
     FanAuto,
+    /// Switch to the fan Mode after the one that is on.
+    NextFanMode,
     Quit,
 }
 
@@ -108,6 +110,7 @@ impl Command {
             },
             "boost" => Self::Boost,
             "fan-auto" => Self::FanAuto,
+            "next-fan-mode" => Self::NextFanMode,
             "quit" => Self::Quit,
             _ => return None,
         })
@@ -139,6 +142,7 @@ impl Command {
             Self::Pick(true) => "pick second".into(),
             Self::Boost => "boost".into(),
             Self::FanAuto => "fan-auto".into(),
+            Self::NextFanMode => "next-fan-mode".into(),
             Self::Quit => "quit".into(),
         }
     }
@@ -180,6 +184,7 @@ mod tests {
             Command::Pick(true),
             Command::Boost,
             Command::FanAuto,
+            Command::NextFanMode,
             Command::Quit,
         ];
         for command in all {

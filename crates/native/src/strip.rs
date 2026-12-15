@@ -15,7 +15,7 @@ use iced::{Alignment, Element, Length, Size};
 
 use crate::graph;
 use crate::cards::{self, Style, GAP};
-use crate::controls::{self, FanButtons, Flight};
+use crate::controls::{self, FanBar, FanButtons, Flight};
 
 /// Something pressed, on the strip or its menu.
 #[derive(Debug, Clone)]
@@ -38,6 +38,8 @@ pub enum Action {
     Startup(bool),
     /// Something about the show and hide key.
     Shortcut(Key),
+    /// Switch to the fan Mode with this uid.
+    FanMode(String),
     /// Nothing to change, only to draw again.
     Redraw,
 }
@@ -70,10 +72,29 @@ pub struct Scene<'a> {
     pub playing: Option<&'a Playing>,
     pub art: Option<&'a image::Handle>,
     pub menu: Option<Open>,
-    /// The Boost button's label, when fan control is set up.
-    pub fans: Option<String>,
+    /// What the fan buttons say, when fan control is set up.
+    pub fans: Option<FanLabels>,
     /// The cards this build can fill.
     pub offered: &'a [Card],
+}
+
+/// What the fan buttons say.
+#[derive(Debug, Clone, PartialEq)]
+pub struct FanLabels {
+    /// The fan Mode that is on.
+    pub mode: String,
+    /// The Boost button's label, when there is a Mode of that name.
+    pub boost: Option<String>,
+}
+
+impl FanLabels {
+    pub fn bar(labels: Option<&Self>) -> FanBar {
+        match labels {
+            None => FanBar::None,
+            Some(FanLabels { boost: None, .. }) => FanBar::Modes,
+            Some(_) => FanBar::Boost,
+        }
+    }
 }
 
 /// The cards, with the fan and menu buttons pinned at the end.
@@ -83,14 +104,16 @@ pub fn view<'a>(scene: Scene<'a>, size: Size) -> Element<'a, Action> {
     let cross = config.thickness.saturating_sub(8) as f32;
     let look = scene.look;
 
-    let fans = scene.fans.clone().map(|label| FanButtons {
-        label,
+    let held = FanLabels::bar(scene.fans.as_ref());
+    let fans = scene.fans.clone().map(|labels| FanButtons {
+        mode: labels.mode,
+        next_mode: Action::Command(Command::NextFanMode),
+        boost: labels.boost.map(|label| (label, Action::Command(Command::Boost))),
         auto: config.fan_auto,
-        boost: Action::Command(Command::Boost),
         toggle_auto: Action::Command(Command::FanAuto),
     });
     let along = if vertical { size.height } else { size.width };
-    let mut room = along - controls::bar_length(fans.is_some(), vertical) - GAP;
+    let mut room = along - controls::bar_length(held, vertical) - GAP;
     let toggle = Action::ToggleMenu;
     let bar = controls::bar(look, fans, scene.menu.is_some(), toggle, cross, vertical);
     // The cards make way for the menu's buttons.
@@ -150,7 +173,7 @@ fn buttons_length(vertical: bool) -> f32 {
 
 /// How far a page's button is from the end of the strip that has the menu
 /// button: where its page lines up.
-pub fn button_end(page: Page, fans: bool, vertical: bool) -> f32 {
+pub fn button_end(page: Page, fans: FanBar, vertical: bool) -> f32 {
     let at = Page::ALL.iter().position(|p| *p == page).unwrap_or(0);
     let after = (Page::ALL.len() - 1 - at) as f32;
     let bar = controls::bar_length(fans, vertical);
@@ -305,7 +328,7 @@ pub fn float_size(
     let cross = config.thickness.saturating_sub(8) as f32;
     let panels = panels(config, offered, reading, playing, None);
     let cards = cards::grid(panels, cross, f32::MAX, vertical).length(vertical);
-    let length = cards + controls::bar_length(true, vertical) + GAP + 8.0;
+    let length = cards + controls::bar_length(FanBar::Boost, vertical) + GAP + 8.0;
     if vertical {
         (config.thickness, length.clamp(360.0, 1300.0) as u32)
     } else {
@@ -535,7 +558,7 @@ mod tests {
             let mut screen =
                 iced_test::Simulator::with_size(iced::Settings::default(), size, strip);
             // The strip is padded in its window, which the offset counts.
-            let bottom = size.height - (button_end(page, false, true) - cards::MARGIN);
+            let bottom = size.height - (button_end(page, FanBar::None, true) - cards::MARGIN);
             screen.point_at(Point::new(48.0, bottom - PAGE_HEIGHT / 2.0));
             screen.simulate(iced_test::simulator::click());
             let said: Vec<Action> = screen.into_messages().collect();

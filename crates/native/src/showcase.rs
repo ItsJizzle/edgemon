@@ -15,6 +15,7 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use edgemon_core::config::{Card, Config};
+use edgemon_core::fans::{FanMode, FanState};
 use edgemon_core::history::History;
 use edgemon_core::media::{Control, Playing};
 use edgemon_core::sensors::{Disk, Fan, LocalTime, Memory, Network, Process, Processor, Reading};
@@ -29,8 +30,9 @@ use iced_test::runtime::user_interface::{Cache, UserInterface};
 
 use crate::art;
 use crate::cards::{self, Style};
+use crate::controls::FanBar;
 use crate::panel::{self, Change, Shortcut};
-use crate::strip::{self, Action, Key, Open};
+use crate::strip::{self, Action, FanLabels, Key, Open};
 
 /// Long after everything has flown in.
 const SETTLED: u64 = 5000;
@@ -194,6 +196,9 @@ impl Folder {
     }
 }
 
+/// The Modes the pretend CoolerControl steps through.
+const MODES: [&str; 3] = ["Standard", "Quiet night", "Gaming"];
+
 /// Everything one animation is made of.
 struct World<'f> {
     folder: &'f mut Folder,
@@ -205,6 +210,8 @@ struct World<'f> {
     /// Where the strip is kept from the canvas edge.
     margin: f32,
     fans: bool,
+    /// The fan Mode that is on, a place in `MODES`.
+    mode: usize,
     /// When Boost was pressed.
     boost: Option<u64>,
     startup: bool,
@@ -248,6 +255,7 @@ impl<'f> World<'f> {
             screen,
             margin,
             fans: false,
+            mode: 0,
             boost: None,
             startup: false,
             hotkey: "Control + Option + E".into(),
@@ -276,6 +284,28 @@ impl<'f> World<'f> {
 
     fn config(&self) -> &Config {
         &self.controller.config
+    }
+
+    fn fan_bar(&self) -> FanBar {
+        match self.fans {
+            true => FanBar::Boost,
+            false => FanBar::None,
+        }
+    }
+
+    /// The made-up Modes, as CoolerControl would report them.
+    fn fan_state(&self) -> FanState {
+        let mode = |name: &str| FanMode { uid: name.into(), name: name.into() };
+        let on = if self.boost.is_some() { "Boost" } else { MODES[self.mode] };
+        FanState {
+            ready: self.fans,
+            modes: ["Standard", "Quiet night", "Gaming", "Boost"].map(mode).to_vec(),
+            active: Some(on.into()),
+            can_boost: true,
+            boosting: self.boost.is_some(),
+            until: None,
+            refused: false,
+        }
     }
 
     fn seconds(&self) -> f64 {
@@ -308,7 +338,7 @@ impl<'f> World<'f> {
         let (strip, size) = self.strip_window();
         let edge = self.config().edge;
         let (wide, tall) = (panel::WIDTH as f32, self.page_height);
-        let end = strip::button_end(page, self.fans, edge.is_vertical());
+        let end = strip::button_end(page, self.fan_bar(), edge.is_vertical());
         let keep = |value: f32, most: f32| value.clamp(0.0, most.max(0.0));
         let at = if edge.is_vertical() {
             let x = match edge {
@@ -349,12 +379,15 @@ impl<'f> World<'f> {
                 opened: ago(opened),
                 page: self.page.map(|(page, _)| page),
             }),
-            fans: self.fans.then(|| match self.boost {
-                None => "Boost".into(),
-                Some(since) => {
-                    let left = 600 - (self.clock - since) / 1000;
-                    format!("{}:{:02}", left / 60, left % 60)
-                }
+            fans: self.fans.then(|| FanLabels {
+                mode: self.fan_state().mode_name().to_string(),
+                boost: Some(match self.boost {
+                    None => "Boost".into(),
+                    Some(since) => {
+                        let left = 600 - (self.clock - since) / 1000;
+                        format!("{}:{:02}", left / 60, left % 60)
+                    }
+                }),
             }),
             offered: &Card::ALL,
         };
@@ -380,6 +413,7 @@ impl<'f> World<'f> {
         themes: &'a [Style],
         reading: &'a Reading,
         screens: &'a [String],
+        fans: &'a FanState,
         page: Page,
         since: u64,
     ) -> Element<'a, Action> {
@@ -401,7 +435,7 @@ impl<'f> World<'f> {
                 problem: None,
                 change: Change::Here { reset: false },
             },
-            fans: self.fans,
+            fans: self.fans.then_some(fans),
         })
     }
 
@@ -417,10 +451,11 @@ impl<'f> World<'f> {
         let Some((page, _)) = self.page else { return };
         let (themes, reading) = (self.styles(), reading(self.seconds(), self.fans));
         let full = Size::new(panel::WIDTH as f32, panel::HEIGHT as f32);
+        let fans = self.fan_state();
         let now = Event::Window(window::Event::RedrawRequested(Instant::now()));
         let (messages, _) = draw(
             &mut Cache::default(),
-            self.page_view(&themes, &reading, &[], page, SETTLED),
+            self.page_view(&themes, &reading, &[], &fans, page, SETTLED),
             full,
             &[now],
             mouse::Cursor::Unavailable,
@@ -481,7 +516,9 @@ impl<'f> World<'f> {
             let mut mine = if over_page.is_some() { events } else { Vec::new() };
             mine.push(now);
             let cursor = over_page.map_or(mouse::Cursor::Unavailable, mouse::Cursor::Available);
-            let content = self.page_view(&themes, &reading, &screens, which, self.clock - since);
+            let fans = self.fan_state();
+            let since = self.clock - since;
+            let content = self.page_view(&themes, &reading, &screens, &fans, which, since);
             let (messages, pixels) = draw(&mut cache, content, size, &mine, cursor);
             self.page_cache = cache;
             said.extend(messages);
@@ -531,6 +568,14 @@ impl<'f> World<'f> {
             Action::Command(Command::Dial(card)) => {
                 let now = reading(self.seconds(), self.fans);
                 strip::step_dial(&mut self.controller, card, &now);
+            }
+            Action::Command(Command::NextFanMode) => {
+                self.mode = (self.mode + 1) % MODES.len();
+                self.boost = None;
+            }
+            Action::FanMode(name) => {
+                self.mode = MODES.iter().position(|mode| **mode == name).unwrap_or(0);
+                self.boost = None;
             }
             Action::Command(Command::Boost) => {
                 self.boost = match self.boost {
@@ -668,7 +713,7 @@ impl<'f> World<'f> {
     fn page_button(&self, page: Page) -> Point {
         let (at, size) = self.strip_window();
         let vertical = self.config().edge.is_vertical();
-        let end = strip::button_end(page, self.fans, vertical);
+        let end = strip::button_end(page, self.fan_bar(), vertical);
         if vertical {
             Point::new(at.x + size.width / 2.0, at.y + size.height - end - 13.0)
         } else {
@@ -682,7 +727,8 @@ impl<'f> World<'f> {
         let (page, _) = self.page.expect("a page is open");
         let (_, size) = self.page_window().expect("a page is open");
         let (themes, reading) = (self.styles(), reading(self.seconds(), self.fans));
-        let content = self.page_view(&themes, &reading, &[], page, SETTLED);
+        let fans = self.fan_state();
+        let content = self.page_view(&themes, &reading, &[], &fans, page, SETTLED);
         let mut screen = iced_test::Simulator::with_size(iced::Settings::default(), size, content);
         let found = screen.find(words).unwrap_or_else(|_| panic!("no {words} on the page"));
         let middle = found.bounds();
@@ -1025,6 +1071,13 @@ fn boost(folder: &mut Folder) {
     w.fans = true;
     w.wait(1100);
     let (at, size) = w.strip_window();
+    // The Mode button: each press is the next Mode.
+    let mode = Point::new(at.x + size.width / 2.0, at.y + size.height - cards::MARGIN - 92.0);
+    for after in ["Quiet night", "Gaming", "Standard"] {
+        w.click(mode);
+        assert_eq!(MODES[w.mode], after, "the Mode button was not pressed");
+        w.wait(900);
+    }
     // The Boost button, above the auto switch and the menu button.
     let button = Point::new(at.x + size.width / 2.0, at.y + size.height - cards::MARGIN - 66.0);
     w.click(button);

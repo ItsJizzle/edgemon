@@ -77,6 +77,7 @@ enum Message {
     Dial(Card, Dial),
     Startup(bool),
     Shortcut(Key),
+    FanMode(String),
     Command(Command),
     Playing(Option<Playing>),
     Media(Control),
@@ -104,6 +105,7 @@ impl From<Action> for Message {
             Action::Dial(card, dial) => Self::Dial(card, dial),
             Action::Startup(on) => Self::Startup(on),
             Action::Shortcut(key) => Self::Shortcut(key),
+            Action::FanMode(uid) => Self::FanMode(uid),
             Action::Redraw => Self::Redraw,
             Action::Command(command) => Self::Command(command),
             Action::Media(control) => Self::Media(control),
@@ -438,7 +440,7 @@ impl App {
 
         // With room reserved the desktop already puts it beyond the strip.
         let aside = 8 + if config.reserve { 0 } else { thickness as i32 };
-        let fans = self.fan_state.ready;
+        let fans = strip::FanLabels::bar(self.fan_labels().as_ref());
         let mut end = strip::button_end(self.page, fans, vertical) as i32;
         if let Some((_, area)) = area {
             // A tall page near the end would run off the screen.
@@ -622,6 +624,22 @@ impl App {
         }
     }
 
+    /// What the fan buttons say, once CoolerControl has answered.
+    fn fan_labels(&self) -> Option<strip::FanLabels> {
+        let fans = &self.fan_state;
+        fans.ready.then(|| strip::FanLabels {
+            mode: fans.mode_name().to_string(),
+            boost: fans.can_boost.then(|| self.boost_label()),
+        })
+    }
+
+    /// Keep the fan Modes up to date only while they can be seen.
+    fn watch_fans(&self, showing: bool) {
+        if let Some(fans) = &self.fans {
+            fans.watch(showing);
+        }
+    }
+
     fn show_playing(&mut self, playing: Option<Playing>) {
         strip::ready_art(&mut self.art, playing.as_ref());
         self.playing = playing;
@@ -660,7 +678,13 @@ impl App {
                 self.report_to_fans();
             }
             Message::Fans(state) => self.fan_state = state,
-            Message::ToggleMenu => return self.toggle_menu(),
+            Message::ToggleMenu => {
+                // Modes may have been added since they were last read.
+                if self.menu.is_none() {
+                    self.watch_fans(true);
+                }
+                return self.toggle_menu();
+            }
             Message::Page(page) => return self.show_page(page),
             Message::Measured(height) => {
                 let height = panel::fitted(height);
@@ -714,6 +738,16 @@ impl App {
             Message::Command(Command::Dial(card)) => {
                 strip::step_dial(&mut self.controller, card, &self.reading);
             }
+            Message::FanMode(uid) => {
+                if let Some(fans) = &self.fans {
+                    fans.pick(uid);
+                }
+            }
+            Message::Command(Command::NextFanMode) => {
+                if let Some(fans) = &self.fans {
+                    fans.pick_next();
+                }
+            }
             Message::Command(Command::Boost) => {
                 if let Some(fans) = &self.fans {
                     let minutes = self.controller.config.boost_minutes.clamp(1, 120);
@@ -734,6 +768,7 @@ impl App {
                 return match effect {
                     Effect::Nothing => Task::none(),
                     Effect::Show => {
+                        self.watch_fans(true);
                         // Read now, so the cards do not show old numbers.
                         self.refresh();
                         // A strip still sliding off turns round.
@@ -749,6 +784,7 @@ impl App {
                         task
                     }
                     Effect::Hide => {
+                        self.watch_fans(false);
                         let panel = self.close_menu();
                         Task::batch([panel, self.leave()])
                     }
@@ -787,6 +823,7 @@ impl App {
             Message::Closed(id) if self.window == Some(id) => {
                 self.window = None;
                 self.controller.visible = false;
+                self.watch_fans(false);
                 return self.close_menu();
             }
             Message::Closed(id) if self.panel == Some(id) => self.panel = None,
@@ -861,7 +898,7 @@ impl App {
                 opened,
                 page: self.panel.map(|_| self.page),
             }),
-            fans: self.fan_state.ready.then(|| self.boost_label()),
+            fans: self.fan_labels(),
             offered: &Card::ALL,
         }
     }
@@ -886,7 +923,7 @@ impl App {
                 problem: None,
                 change: if key.changeable { Change::Desktop } else { Change::Elsewhere },
             },
-            fans: self.fan_state.ready,
+            fans: self.fan_state.ready.then_some(&self.fan_state),
         }
     }
 }
