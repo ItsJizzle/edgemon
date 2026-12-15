@@ -39,6 +39,7 @@ pub enum Action {
     /// Something about the show and hide key.
     Shortcut(Key),
     /// Switch to the fan Mode with this uid.
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     FanMode(String),
     /// Nothing to change, only to draw again.
     Redraw,
