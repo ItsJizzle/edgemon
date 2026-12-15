@@ -774,7 +774,7 @@ checksum = "92773504d58c093f6de2459af4af33faa518c13451eb8f2b5698ed3d36e7c813"
 
 [[package]]
 name = "edgemon-core"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "ashpd",
  "base64",
@@ -792,7 +792,7 @@ dependencies = [
 
 [[package]]
 name = "edgemon-native"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "block2 0.6.2",
  "core-foundation 0.10.1",
