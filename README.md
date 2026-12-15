@@ -95,7 +95,7 @@ For the Mac (Apple chips) and Linux (KDE Plasma on Wayland).
 
 ## Install
 
-Get the file for your computer from the [latest release](https://github.com/ItsJizzle/edgemon/releases/latest). The repo is private, so sign in to GitHub first.
+Get the file for your computer from the [latest release](https://github.com/ItsJizzle/edgemon/releases/latest).
 
 | Your computer | File |
 |---|---|
@@ -221,6 +221,10 @@ Copy a file from [`themes`](themes) into `~/.config/edgemon/themes/`, rename it,
 ## Building from source
 
 See [DEVELOPING.md](DEVELOPING.md).
+
+## Licence
+
+[MIT](LICENSE). The copy of `softbuffer` in [`vendor`](vendor) keeps its own licence.
 
 ---
 
