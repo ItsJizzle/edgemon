@@ -156,23 +156,28 @@ A Mode is a saved set of what every fan and pump is doing. A CoolerControl *Prof
   <img src="docs/media/modes.gif" width="520" alt="Settings opened and fan Modes picked from the list, the strip's Mode button changing to match">
 </p>
 
+Already set up for the Boost button? There is nothing to redo: all your Modes appear by themselves.
+
 1. Install CoolerControl. On Bazzite:
 
    ```bash
-   ujust install-coolercontrol install
+   ujust install-coolercontrol
    ```
 
-2. Open CoolerControl at http://localhost:11987.
-3. Set your fans the way you want them day to day, and save that as a Mode. Do the same for each other setup you want, such as quiet or gaming. Name them as you like.
-4. For the Boost button, turn the fans up and save one more Mode named `Boost`. Skip this if you only want to switch Modes.
-5. Make an access token with **Write Access**, and copy it.
-6. Run this, paste the token and press Enter. It is not shown, and only your user can read the saved file.
+   Other systems: see [CoolerControl's install guides](https://docs.coolercontrol.org).
+
+2. Open http://localhost:11987 in your browser and sign in as `CCAdmin`. The first time, it has you change the password.
+3. Set your fans the way you want them day to day. Then go to **Cooling > Modes** and create a Mode from the current settings. Name it as you like.
+4. Do the same for each other setup you want, such as quiet or gaming: change the fans, then create another Mode. To change one later, set the fans and update that Mode from the current settings.
+5. For the Boost button, turn the fans up and create one more Mode named `Boost`. Skip this if you only want to switch Modes.
+6. In the **Access** menu, choose **Access Tokens**, then **Create Token**. Give it a name, switch **Write Access** on, leave the expiry date empty and click **Create**. Copy the token now: it is only shown once.
+7. Run this, paste the token and press Enter. It is not shown, and only your user can read the saved file.
 
    ```bash
    mkdir -p ~/.config/edgemon && (umask 077; read -rsp "Paste the token, then press Enter: " t && printf '%s\n' "$t" > ~/.config/edgemon/coolercontrol-token) && echo Saved
    ```
 
-7. Quit EdgeMon and open it again. A **FANS** button showing the current Mode appears next to **☰**.
+8. Quit EdgeMon and open it again. A **FANS** button showing the current Mode appears next to **☰**.
 
 **The Mode button** switches to your next Mode. **Settings > Fan Mode** lists them all, to pick one directly. Picking `Boost` from that list leaves it on until you pick another. Modes you add or change in CoolerControl show up within a few seconds. It reads **Custom** when you have changed fans by hand in CoolerControl and no Mode is on.
 
@@ -185,6 +190,14 @@ Motherboard fan speeds missing? On some boards this loads the driver until the n
 ```bash
 sudo modprobe nct6775
 ```
+
+If that brings them back, this loads it at every start:
+
+```bash
+echo nct6775 | sudo tee /etc/modules-load.d/nct6775.conf
+```
+
+Your board may use a different driver, and CoolerControl in a container may need extra setup to see it: check [CoolerControl's driver guide](https://docs.coolercontrol.org/devices/kernel-modules).
 
 ## Permissions and prompts
 
