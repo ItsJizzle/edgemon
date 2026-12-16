@@ -2,7 +2,9 @@
 
 **A lightweight system monitor that lives on the edge of your screen and barely touches what it is measuring.** Temperatures, load, memory, network and what's playing, in a slim strip you can theme, rearrange or tuck away with one key.
 
-For the Mac (Apple chips) and Linux (KDE Plasma on Wayland).
+For the Mac (Apple chips), Windows (10 and 11, Intel/AMD and ARM) and Linux (KDE Plasma on Wayland).
+
+**Windows is new.** It passes its tests on GitHub's test machines but has not yet been tried on a real PC. If something is wrong, [send a problem report](#if-something-is-wrong-on-windows).
 
 ## Light on your computer
 
@@ -21,7 +23,7 @@ For the Mac (Apple chips) and Linux (KDE Plasma on Wayland).
 - **Does little on purpose:** it reads the sensors once a second, redraws only for what moves, and stops drawing when hidden.
 - **Graphs are the main cost on a Mac.** With dials only, it hardly registers.
 
-<sub>60-second averages, as a share of the whole processor, counting the music helper. The busiest-programs card adds about 0.1 %, and an open Themes page with a moving graph can reach about 1.5 %. The busiest-programs and Themes figures are from the Mac.</sub>
+<sub>60-second averages, as a share of the whole processor, counting the music helper. The busiest-programs card adds about 0.1 %, and an open Themes page with a moving graph can reach about 1.5 %. The busiest-programs and Themes figures are from the Mac. Windows has not been measured on a real PC.</sub>
 
 <p align="center">
   <img src="docs/media/hero.png" width="340" alt="EdgeMon on the right edge of a screen, with its Cards menu open">
@@ -36,7 +38,7 @@ For the Mac (Apple chips) and Linux (KDE Plasma on Wayland).
 - **22 themes:** ten with artwork behind the cards, six light and dark ones to sit beside your code editor, plus one made from your wallpaper's colours.
 - **Any edge, five sizes:** left, right, top or bottom, or floating as a normal window.
 - **Out of your way:** hide and show it with a key, start it when you log in, and keep other windows from sliding underneath.
-- **Fan control (Linux):** switch between the Modes you have saved in CoolerControl, and boost the fans by hand or automatically when things get hot.
+- **Fan control (Linux):** switch between the Modes you have saved in CoolerControl, and boost the fans by hand or automatically when things get hot. The Mac and Windows show fan speeds but never change them.
 
 <p align="center">
   <img src="docs/media/top.png" alt="EdgeMon along the top of a screen">
@@ -112,8 +114,31 @@ Get the file for your computer from the [latest release](https://github.com/ItsJ
 
 | Your computer | File |
 |---|---|
+| Windows 10 or 11 | [EdgeMon-Setup.exe](https://github.com/ItsJizzle/edgemon/releases/latest/download/EdgeMon-Setup.exe) |
 | Mac with an Apple chip | [EdgeMon.dmg](https://github.com/ItsJizzle/edgemon/releases/latest/download/EdgeMon.dmg) |
 | Linux, KDE Plasma on Wayland | [EdgeMon-x86_64.AppImage](https://github.com/ItsJizzle/edgemon/releases/latest/download/EdgeMon-x86_64.AppImage) |
+
+### Windows
+
+1. Run `EdgeMon-Setup.exe`. Windows shows **Windows protected your PC**: click **More info**, then **Run anyway**.
+2. Click through the installer. It installs for you only and does not ask for administrator rights.
+3. The strip appears on the right edge. There is no taskbar button.
+
+The one installer covers both Intel/AMD and ARM computers. To run it without installing, take [EdgeMon-windows-x64.exe](https://github.com/ItsJizzle/edgemon/releases/latest/download/EdgeMon-windows-x64.exe) or [EdgeMon-windows-arm64.exe](https://github.com/ItsJizzle/edgemon/releases/latest/download/EdgeMon-windows-arm64.exe) and double-click it.
+
+#### CPU temperature and motherboard fans
+
+Windows does not tell ordinary programs how hot the processor is or how fast the fans turn. Everything else works without this.
+
+To add them, run [LibreHardwareMonitor](https://github.com/LibreHardwareMonitor/LibreHardwareMonitor/releases), a free program that can read them:
+
+1. Unzip it and run `LibreHardwareMonitor.exe`. It asks for administrator rights. If it offers to install the **PawnIO** driver, say yes: that is what reads the processor.
+2. Choose **Options > Remote Web Server > Run**.
+3. Under **Options**, tick **Run On Windows Startup**, **Start Minimized** and **Minimize To Tray**, so it is always there.
+
+EdgeMon reads it from your own computer (`127.0.0.1`, port 8085) within about 20 seconds. Keep the port at 8085. EdgeMon needs nothing opened in the firewall, so leave other computers unable to reach it.
+
+ARM laptops report some temperatures to Windows itself, so EdgeMon may show them with nothing extra installed. Graphics card temperature, load and fan need nothing extra.
 
 ### Mac
 
@@ -147,11 +172,11 @@ On the strip itself:
 
 - **Click a dial** to change its reading, or **click the clock** to switch 12 and 24-hour.
 - **Press and hold a card,** then drag it to a new place.
-- **Control + Option + E** (Mac) or **Ctrl + Alt + E** (Linux) hides and shows it. Change the key under **Settings**.
+- **Control + Option + E** (Mac) or **Ctrl + Alt + E** (Windows and Linux) hides and shows it. Change the key under **Settings**. On some European keyboards Ctrl + Alt + E also types **€**: pick another key if you need that.
 
 ## Fan control on Linux
 
-This is optional, and Linux only. A Mac shows fan speeds (if it has fans) but never controls them.
+This is optional, and Linux only. The Mac and Windows show fan speeds but never control them.
 
 EdgeMon does not set fan speeds itself. [CoolerControl](https://gitlab.com/coolercontrol/coolercontrol) owns the fans, and you set it up separately. EdgeMon lists the **Modes** you save there and switches between them.
 
@@ -204,6 +229,10 @@ echo nct6775 | sudo tee /etc/modules-load.d/nct6775.conf
 
 Your board may use a different driver, and CoolerControl in a container may need extra setup to see it: check [CoolerControl's driver guide](https://docs.coolercontrol.org/devices/kernel-modules).
 
+## If something is wrong on Windows
+
+Choose **EdgeMon problem report** in the Start menu, or **Save a problem report** at the bottom of **☰ > Settings**. After a few seconds, `EdgeMon-report.txt` opens from your desktop. It lists your version of Windows, your screens and graphics card, the readings EdgeMon can and cannot get, your EdgeMon settings and its recent messages. It holds no song titles or file names of yours, and nothing is sent anywhere: you choose whether to pass it on.
+
 ## Permissions and prompts
 
 Everything EdgeMon can ask you for, why, and what happens if you say no.
@@ -219,6 +248,13 @@ Everything EdgeMon can ask you for, why, and what happens if you say no.
 
 If **Move windows out of the way** stops working after an update, remove EdgeMon from the Accessibility list with **−**, then switch it on again.
 
+### Windows
+
+| You see | When | What it is for | Why it is needed | If you refuse |
+|---|---|---|---|---|
+| **Windows protected your PC**, cleared with **More info > Run anyway** | The first time you run a downloaded copy, possibly again after an update | Letting EdgeMon run at all | EdgeMon is not signed with a paid certificate, so Windows does not know it | EdgeMon does not run |
+| LibreHardwareMonitor asking for administrator rights, and to install the PawnIO driver | Only if you want CPU temperature and motherboard fans | Reading the processor's and motherboard's sensors | Windows keeps these from ordinary programs | No CPU temperature or motherboard fans; everything else works |
+
 ### Linux
 
 | You see | When | What it is for | Why it is needed | If you refuse |
@@ -232,19 +268,23 @@ To set the shortcut yourself, add a command in **System Settings > Keyboard > Sh
 
 ### Not asked for
 
-- **No administrator or root access** to run EdgeMon on either system.
+- **No administrator or root access** to run EdgeMon on any system.
 - **No Screen Recording** permission: the wallpaper colour picker is the system's own, and EdgeMon gets only the colour you click.
 - **No Input Monitoring** for the Mac key.
 
 ## Privacy
 
-EdgeMon has no accounts, no telemetry and no update check. Readings and settings stay on your computer. It goes online for one thing only: on Linux, fetching Spotify's cover art from Spotify's picture server (`i.scdn.co`). Fan control talks to CoolerControl on your own computer.
+EdgeMon has no accounts, no telemetry and no update check. Readings and settings stay on your computer. It goes online for one thing only: on Linux, fetching Spotify's cover art from Spotify's picture server (`i.scdn.co`). Fan control talks to CoolerControl, and Windows temperatures come from LibreHardwareMonitor, both on your own computer.
 
 ## Updating and removing
 
-**Update:** quit EdgeMon, then replace the app (Mac) or the file (Linux) with the new download. Your settings are kept.
+**Update:** on Windows, run the new `EdgeMon-Setup.exe`. On the Mac and Linux, quit EdgeMon, then replace the app (Mac) or the file (Linux) with the new download. Your settings are kept.
 
 **Remove:**
+
+On Windows, remove EdgeMon under **Settings > Apps > Installed apps**. To forget your settings too, delete the folder `%APPDATA%\edgemon`.
+
+On the Mac and Linux:
 
 1. Switch off **Settings > Start when you log in**, then quit.
 2. Mac: move EdgeMon from Applications to the Bin. Linux: delete the AppImage, `~/.local/share/applications/app.edgemon.Native.desktop` and `~/.local/share/icons/hicolor/512x512/apps/app.edgemon.Native.png`.
@@ -252,7 +292,7 @@ EdgeMon has no accounts, no telemetry and no update check. Readings and settings
 
 ## Make your own theme
 
-Copy a file from [`themes`](themes) into `~/.config/edgemon/themes/`, rename it, change its colours and restart EdgeMon. It joins the others on the **Themes** page.
+Copy a file from [`themes`](themes) into `~/.config/edgemon/themes/` (Windows: `%APPDATA%\edgemon\themes\`), rename it, change its colours and restart EdgeMon. It joins the others on the **Themes** page.
 
 ## Building from source
 

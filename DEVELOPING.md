@@ -55,9 +55,27 @@ If you also use the downloaded app, quit it first, or this just wakes that one u
 | `--toggle`, `--show`, `--hide`, `--quit` | Controls the running copy |
 | `--menu`, `--page cards` | Opens or closes the menu, or opens a page (`cards`, `themes`, `position`, `settings`) |
 | `--sensors` | Prints the readings without opening the strip |
+| `--report` | Windows: saves a problem report to the desktop |
 | `--mock` | Made-up readings |
 
 On Bazzite, the scripts notice if they were started from another distrobox and run themselves on the host. The first time, you may be asked to install a small helper called `host-spawn`.
+
+## Windows
+
+Building needs Rust (from rustup) and the Visual Studio C++ build tools:
+
+```bash
+cargo build --release -p edgemon-native
+```
+
+The program is `target\release\edgemon-native.exe`. On a Mac or Linux, `cargo check --target x86_64-pc-windows-msvc --all-targets` (after `rustup target add x86_64-pc-windows-msvc`) finds compile errors but runs nothing.
+
+Every push builds and tests Windows on GitHub, on x64 and ARM64:
+
+- `scripts/check-windows.ps1` drives the built app on a real desktop: docking on each edge, reserved room, mouse, hotkey, full-screen programs, the colour picker, music controls (against `crates/core/examples/pretend_player.rs`), cost, and running without administrator rights. It saves screenshots; download them with `gh run download`.
+- `scripts/windows-installer.iss` makes `EdgeMon-Setup.exe`, and `scripts/check-windows-installer.ps1` installs, updates and removes it.
+
+The test machines are virtual: no graphics card, temperature sensors or fans. Those readings have never been checked against a real Windows PC.
 
 ## What to check
 
@@ -94,7 +112,7 @@ Each build then asks for your Mac password to use it: click **Allow**, not **Alw
 
 ## Releasing
 
-Push a `v*` tag: GitHub builds the AppImage and makes a draft release. Make the dmg here with `./scripts/package-mac.sh`, upload it to the draft, then publish.
+Push a `v*` tag: GitHub builds the AppImage, the Windows installer and both Windows programs, and makes a draft release. Make the dmg here with `./scripts/package-mac.sh`, upload it to the draft, then publish.
 
 ## Pictures for the GitHub page
 

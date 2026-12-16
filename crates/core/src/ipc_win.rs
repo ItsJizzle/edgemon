@@ -5,7 +5,7 @@ use std::io::{self, BufRead, BufReader, Write};
 use std::os::windows::io::FromRawHandle;
 
 use windows_sys::Win32::Foundation::{
-    CloseHandle, GetLastError, ERROR_PIPE_BUSY, ERROR_PIPE_CONNECTED, HANDLE,
+    CloseHandle, GetLastError, ERROR_NO_DATA, ERROR_PIPE_BUSY, ERROR_PIPE_CONNECTED, HANDLE,
     INVALID_HANDLE_VALUE,
 };
 use windows_sys::Win32::Storage::FileSystem::{
@@ -79,10 +79,11 @@ where
     std::thread::spawn(move || loop {
         let pipe = waiting as HANDLE;
         // SAFETY: a handle made by `instance` and not yet closed. A caller who
-        // came in before the call counts as connected.
+        // came in before the call counts as connected, also one who has already
+        // written and gone: what they wrote is still there to read.
         let connected = unsafe {
             ConnectNamedPipe(pipe, std::ptr::null_mut()) != 0
-                || GetLastError() == ERROR_PIPE_CONNECTED
+                || matches!(GetLastError(), ERROR_PIPE_CONNECTED | ERROR_NO_DATA)
         };
         // The next one is made before this one goes, so there is always one.
         let next = instance(&path, false);
