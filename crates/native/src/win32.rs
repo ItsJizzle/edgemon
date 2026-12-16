@@ -884,7 +884,9 @@ pub fn pick_colour(done: impl FnOnce(Option<Rgb>) + Send + 'static) {
             PICKED.get().0
         };
         std::thread::sleep(Duration::from_millis(60));
-        done(at.and_then(pixel));
+        let colour = at.and_then(pixel);
+        println!("edgemon: colour picked at {at:?}: {colour:?}");
+        done(colour);
     });
 }
 

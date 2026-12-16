@@ -32,7 +32,8 @@ Check ($machine -eq $wanted) ("built for this processor ({0:X4})" -f $machine)
 Start-Process $exe
 Start-Sleep -Seconds 6
 Check ((Running).Count -eq 1) "the installed copy runs"
-# As switching on "Start when you log in" does.
+# As switching on "Start when you log in" does. A new account has no Run key yet.
+if (-not (Test-Path $run)) { New-Item $run -Force | Out-Null }
 New-ItemProperty $run -Name EdgeMon -Value "`"$exe`"" -Force | Out-Null
 
 Install
