@@ -103,12 +103,13 @@ impl Style {
     }
 
     /// How round a card's corners are at `scale`. On a Mac they follow the
-    /// window's, one margin in; elsewhere each theme has its own.
+    /// window's, one margin in; elsewhere each theme has its own, which stops
+    /// growing on cards much larger than a strip's.
     pub fn card_corner(&self, scale: f32) -> f32 {
         if cfg!(target_os = "macos") {
             INNER_RADIUS
         } else {
-            self.corner * scale
+            self.corner * scale.min(MAX_SCALE)
         }
     }
 
@@ -424,6 +425,11 @@ const MIN_WIDTH: f32 = 60.0;
 const MIN_HEIGHT: f32 = 46.0;
 /// Cards grow this far past their normal size when there is room.
 const MAX_SCALE: f32 = 2.0;
+/// And this far when they have a whole screen.
+const MAX_FILL: f32 = 5.0;
+/// The biggest the words on a strip's music card get: any bigger only cuts song
+/// titles off sooner.
+const WORDS: f32 = 1.35;
 /// Dials stop growing here (at normal size), and fill this share of the room
 /// for them: nearly all of it when there are no lines underneath.
 const MAX_DIAL: f32 = 100.0;
@@ -522,6 +528,8 @@ pub struct Cell {
     pub panel: Panel,
     pub width: f32,
     pub height: f32,
+    /// Text scale.
+    pub scale: f32,
 }
 
 /// The cards laid out: rows of a side strip, or columns of a top or bottom one.
@@ -531,6 +539,8 @@ pub struct Grid {
     pub scale: f32,
     /// Space between one lane and the next, along the strip.
     pub gap: f32,
+    /// The most the music card's words are scaled.
+    pub words: f32,
 }
 
 impl Grid {
@@ -644,10 +654,99 @@ pub fn grid(panels: Vec<Panel>, cross: f32, room: f32, vertical: bool) -> Grid {
         .map(|(lane, along)| {
             let share = across(cross, lane.len());
             let (width, height) = if vertical { (share, along) } else { (along, share) };
-            lane.into_iter().map(|panel| Cell { panel, width, height }).collect()
+            let scale = text * shrink;
+            lane.into_iter().map(|panel| Cell { panel, width, height, scale }).collect()
         })
         .collect();
-    Grid { lanes, scale: text * shrink, gap: GAP + AIR * text * shrink * given }
+    let gap = GAP + AIR * text * shrink * given;
+    Grid { lanes, scale: text * shrink, gap, words: WORDS }
+}
+
+/// The largest scale at which a card fits a cell, arranged as on a side strip
+/// or as on a top one, whichever does better.
+fn fits(panel: &Panel, width: f32, height: f32) -> f32 {
+    let side = [(true, width, height, CELL_WIDTH * 0.86), (false, height, width, MIN_HEIGHT)];
+    side.into_iter()
+        .map(|(vertical, cross, along, least)| {
+            let (mut low, mut high) = (0.0_f32, (cross / least).min(MAX_FILL));
+            for _ in 0..14 {
+                let scale = (low + high) / 2.0;
+                if panel.length(cross / scale, vertical) * scale <= along {
+                    low = scale;
+                } else {
+                    high = scale;
+                }
+            }
+            low
+        })
+        .fold(0.0, f32::max)
+}
+
+/// How much of a row's width a card likes, next to a dial.
+fn weight(panel: &Panel) -> f32 {
+    match &panel.body {
+        Body::Media(_) => 1.7,
+        Body::List(rows) if rows.len() > 2 => 1.4,
+        Body::Clock { .. } | Body::Graph { .. } => 1.3,
+        Body::List(_) | Body::Gauge { .. } => 1.0,
+    }
+}
+
+/// The cards in order, cut into `rows` runs of about the same weight.
+fn runs(panels: &[Panel], rows: usize) -> Vec<Vec<Panel>> {
+    let total: f32 = panels.iter().map(weight).sum();
+    let (mut lanes, mut lane, mut before) = (Vec::new(), Vec::new(), 0.0);
+    for (at, panel) in panels.iter().enumerate() {
+        lane.push(panel.clone());
+        before += weight(panel);
+        let (left, owed) = (panels.len() - at - 1, rows - lanes.len() - 1);
+        // Full once the next card would sit mostly in the next row's share, or
+        // the rows still to come need one card each.
+        let next = panels.get(at + 1).map_or(0.0, weight);
+        let full = before + next / 2.0 > total * (lanes.len() + 1) as f32 / rows as f32;
+        if owed > 0 && (full || left == owed) {
+            lanes.push(std::mem::take(&mut lane));
+        }
+    }
+    lanes.push(lane);
+    lanes
+}
+
+/// Fill `width` by `height` with the cards: as many rows as lets them be drawn
+/// largest, each row shared out across the whole width.
+pub fn tiles(panels: Vec<Panel>, width: f32, height: f32) -> Grid {
+    let mut best: Option<(f32, Vec<Vec<Cell>>)> = None;
+    for rows in 1..=panels.len() {
+        let tall = ((height - GAP * (rows - 1) as f32) / rows as f32).max(1.0);
+        let lanes: Vec<Vec<Cell>> = runs(&panels, rows)
+            .into_iter()
+            .map(|lane| {
+                let room = width - GAP * (lane.len() - 1) as f32;
+                let total: f32 = lane.iter().map(weight).sum();
+                lane.into_iter()
+                    .map(|panel| {
+                        let width = (room * weight(&panel) / total).max(1.0);
+                        let scale = fits(&panel, width, tall);
+                        Cell { panel, width, height: tall, scale }
+                    })
+                    .collect()
+            })
+            .collect();
+        let scales = lanes.iter().flatten().map(|cell| cell.scale);
+        let least = scales.clone().fold(MAX_FILL, f32::min);
+        // One large card does not make up for the others being small.
+        let typical = scales.map(|s| s.min(least * 1.3)).sum::<f32>() / panels.len() as f32;
+        let score = least + typical;
+        if best.as_ref().is_none_or(|(before, _)| score > *before) {
+            best = Some((score, lanes));
+        }
+    }
+    let mut lanes = best.map_or_else(Vec::new, |(_, lanes)| lanes);
+    // Text sizes stay close together across the screen.
+    let least = lanes.iter().flatten().map(|cell| cell.scale).fold(MAX_FILL, f32::min);
+    let most = least * 1.3;
+    lanes.iter_mut().flatten().for_each(|cell| cell.scale = cell.scale.min(most));
+    Grid { lanes, scale: least, gap: GAP, words: MAX_FILL }
 }
 
 fn clock_face(time: LocalTime, twelve: bool) -> Panel {
@@ -871,15 +970,14 @@ fn fitted(content: &str, width: f32, wanted: f32) -> f32 {
 
 fn card<'a, M: Clone + 'a>(
     cell: Cell,
-    scale: f32,
+    words: f32,
     style: &'a Style,
     art: Option<&Handle>,
     on_press: impl Fn(Control) -> M,
 ) -> Element<'a, M> {
-    let Cell { panel, width, height } = cell;
+    let Cell { panel, width, height, scale } = cell;
     if let Body::Media(song) = &panel.body {
-        // Bigger words than this only cut song titles off sooner.
-        let words = scale.min(1.35);
+        let words = scale.min(words);
         return media::view(song.as_ref(), art, style, words, (width, height), on_press);
     }
     canvas(Drawn { panel, scale, style })
@@ -898,7 +996,7 @@ pub fn view<'a, M: Clone + 'a>(
     on_move: impl Fn(Card, Card) -> M + 'a,
     on_tap: impl Fn(Card) -> M + 'a,
 ) -> Element<'a, M> {
-    let (scale, gap) = (grid.scale, grid.gap);
+    let (scale, gap, words) = (grid.scale, grid.gap, grid.words);
     let (mut slots, mut cards) = (Vec::new(), Vec::new());
     let (mut along, mut across) = (0.0_f32, 0.0_f32);
     for (index, lane) in grid.lanes.into_iter().enumerate() {
@@ -919,7 +1017,7 @@ pub fn view<'a, M: Clone + 'a>(
             if let Some(of) = cell.panel.card {
                 let earlier = slots.iter().filter(|slot: &&Slot| slot.key.0 == of).count();
                 slots.push(Slot { key: (of, earlier), at: Rectangle::new(at, size) });
-                cards.push(card(cell, scale, style, art, on_press.clone()));
+                cards.push(card(cell, words, style, art, on_press.clone()));
             }
         }
         along += long;

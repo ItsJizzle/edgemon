@@ -390,6 +390,7 @@ impl<'f> World<'f> {
                 }),
             }),
             offered: &Card::ALL,
+            filled: false,
         };
         let inner = Size::new(size.width - 2.0 * cards::MARGIN, size.height - 2.0 * cards::MARGIN);
         let strip = container(strip::view(scene, inner))
@@ -426,6 +427,7 @@ impl<'f> World<'f> {
             opened: Instant::now() - Duration::from_millis(since.min(SETTLED)),
             offered: &Card::ALL,
             screens,
+            on: None,
             can_reserve: true,
             needs_access: false,
             startup: self.startup,

@@ -10,6 +10,7 @@ use edgemon_core::hotkey;
 use edgemon_core::media::{self, Control, Playing};
 use edgemon_core::mpris;
 use edgemon_core::picker;
+use edgemon_core::screen;
 use edgemon_core::sensors::{self, Reading, Sensors};
 use edgemon_core::theme::Rgb;
 use edgemon_core::{Command, Controller, Edge, Effect, Page};
@@ -90,8 +91,8 @@ enum Message {
     Closed(window::Id),
     /// Another step of the strip sliding on or off.
     Slide,
-    /// A monitor's name and where it is on the desktop, when that is known.
-    Screen(String, Option<Area>),
+    /// A monitor, and where it is on the desktop, when that is known.
+    Screen(screen::Screen, Option<Area>),
     /// The monitor a window is on.
     OnScreen(window::Id, String),
 }
@@ -141,6 +142,11 @@ struct App {
     areas: Vec<(String, Area)>,
     output: Option<String>,
     screens: Vec<String>,
+    /// What is known about each, and what the open window was made for.
+    monitors: Vec<screen::Screen>,
+    on: screen::Placement,
+    /// The monitor the open window was last reported on.
+    under: Option<String>,
     shell: ShellReceiver,
     styles: Vec<Style>,
     /// `None` with `--mock`, which has no real player behind it.
@@ -240,6 +246,9 @@ impl App {
             areas: Vec::new(),
             output: None,
             screens: Vec::new(),
+            monitors: Vec::new(),
+            on: screen::Placement::default(),
+            under: None,
             shell,
             styles: Vec::new(),
             player,
@@ -283,6 +292,44 @@ impl App {
             color.b += if color.b < 0.5 { 1.0 / 255.0 } else { -1.0 / 255.0 };
         }
         color
+    }
+
+    /// Which monitor the strip should be on, and whether it has all of it.
+    fn placement(&self) -> screen::Placement {
+        let config = &self.controller.config;
+        let (wanted, here) = (config.monitor.as_deref(), self.output.as_deref());
+        screen::place(&self.monitors, wanted, here, &config.fill)
+    }
+
+    /// The monitor the strip is on, as far as anyone has said.
+    fn screen_name(&self) -> Option<String> {
+        self.on.screen.clone().or_else(|| self.output.clone())
+    }
+
+    /// Monitors have come or gone: move the strip if it belongs elsewhere now.
+    fn settle(&mut self) -> Task<Message> {
+        let next = self.placement();
+        // Where it is left to the desktop, a name alone changes nothing.
+        let picked = self.controller.config.monitor.is_some();
+        let same = next == self.on || (!next.fill && !self.on.fill && !picked);
+        if self.window.is_none() || same || !self.controller.visible {
+            return Task::none();
+        }
+        // A screen it fills is one to come back to.
+        if let Some(screen) = next.screen.as_ref().filter(|_| next.fill && !picked) {
+            self.controller.remember_screen(screen);
+        }
+        self.rebuild()
+    }
+
+    /// Close the strip and open it again, with the menu if it was open.
+    fn rebuild(&mut self) -> Task<Message> {
+        let reopen = self.panel.is_some();
+        let panel = self.close_panel();
+        let close = self.close();
+        let open = self.open(false);
+        let menu = if reopen { self.open_panel() } else { Task::none() };
+        Task::batch([panel, close, open, menu])
     }
 
     /// Sliding off the strip's side would put it on another monitor. With no
@@ -356,7 +403,7 @@ impl App {
         let Some(id) = self.window else {
             return Task::none();
         };
-        if !self.controller.config.pinned || self.onto_another() {
+        if self.on.fill || !self.controller.config.pinned || self.onto_another() {
             return self.close();
         }
         self.start_slide(1.0, Duration::ZERO);
@@ -366,7 +413,11 @@ impl App {
     /// Docked: a layer-shell surface. Floating: an ordinary window. A docked
     /// one comes `sliding` on from its edge when it can.
     fn open(&mut self, sliding: bool) -> Task<Message> {
-        let sliding = sliding && self.controller.config.pinned && !self.onto_another();
+        self.on = self.placement();
+        self.under = None;
+        let fill = self.on.fill;
+        let sliding =
+            sliding && !fill && self.controller.config.pinned && !self.onto_another();
         self.tucked = if sliding { 1.0 } else { 0.0 };
         self.slide = None;
         if sliding {
@@ -377,7 +428,26 @@ impl App {
         let zone = if sliding { 0 } else { self.zone() };
         let config = &self.controller.config;
         let thickness = config.thickness;
-        let (id, task) = if config.pinned {
+        // With nothing picked or found, or with what was picked unplugged,
+        // the monitor in use.
+        let there = |name: &String| {
+            self.monitors.is_empty() || self.monitors.iter().any(|screen| screen.name == *name)
+        };
+        let on = self.on.screen.clone().or_else(|| config.monitor.clone()).filter(there);
+        let output = on.map_or(OutputOption::Active, OutputOption::OutputName);
+        let (id, task) = if fill {
+            Message::layershell_open(NewLayerShellSettings {
+                anchor: Anchor::Top | Anchor::Bottom | Anchor::Left | Anchor::Right,
+                size: LayerSize::FILL,
+                layer: Layer::Top,
+                // -1 covers the desktop's own panels too.
+                exclusive_zone: Some(-1),
+                keyboard_interactivity: KeyboardInteractivity::None,
+                output_option: output,
+                namespace: Some("edgemon".into()),
+                ..Default::default()
+            })
+        } else if config.pinned {
             let (anchor, size) = match config.edge {
                 Edge::Left => (
                     Anchor::Left | Anchor::Top | Anchor::Bottom,
@@ -404,10 +474,7 @@ impl App {
                 exclusive_zone: Some(zone),
                 margin,
                 keyboard_interactivity: KeyboardInteractivity::None,
-                output_option: config
-                    .monitor
-                    .clone()
-                    .map_or(OutputOption::Active, OutputOption::OutputName),
+                output_option: output,
                 namespace: Some("edgemon".into()),
                 ..Default::default()
             })
@@ -484,6 +551,11 @@ impl App {
             return Task::none();
         }
         self.page_opened = Instant::now();
+        // A filled screen has no room beside it: the page goes over the cards.
+        if self.on.fill {
+            self.panel = self.window;
+            return Task::none();
+        }
         let (height, anchor, margin) = self.panel_place();
         let config = &self.controller.config;
         let (id, task) = if config.pinned {
@@ -517,7 +589,8 @@ impl App {
 
     /// Fit a docked page to its contents and line it up with its button.
     fn fit_panel(&self) -> Task<Message> {
-        let Some(id) = self.panel.filter(|_| self.controller.config.pinned) else {
+        let beside = self.panel.filter(|id| Some(*id) != self.window);
+        let Some(id) = beside.filter(|_| self.controller.config.pinned) else {
             return Task::none();
         };
         let (height, anchor, margin) = self.panel_place();
@@ -529,7 +602,7 @@ impl App {
     }
 
     fn close_panel(&mut self) -> Task<Message> {
-        match self.panel.take() {
+        match self.panel.take().filter(|id| Some(*id) != self.window) {
             Some(id) => window::close(id),
             None => Task::none(),
         }
@@ -762,7 +835,22 @@ impl App {
                         fans.stop();
                     }
                 }
-                let effect = self.controller.apply(command, &self.screens);
+                let effect = match command {
+                    Command::Fill(choice) => match self.screen_name() {
+                        Some(screen) => self.controller.set_fill(&screen, choice),
+                        None => Effect::Nothing,
+                    },
+                    _ => {
+                        // "The next screen" counts from the one it is on.
+                        let unpicked = self.controller.config.monitor.is_none();
+                        if let Some(on) = self.screen_name() {
+                            if command == Command::NextScreen && unpicked {
+                                self.controller.remember_screen(&on);
+                            }
+                        }
+                        self.controller.apply(command, &self.screens)
+                    }
+                };
                 if command == Command::FanAuto {
                     self.send_fan_rule();
                 }
@@ -790,22 +878,15 @@ impl App {
                         Task::batch([panel, self.leave()])
                     }
                     Effect::Pick(second) => self.pick(second),
-                    Effect::Rebuild => {
-                        let close = self.close();
-                        let open = self.open(false);
-                        // The menu moves to the strip's new side.
-                        let panel = if self.panel.is_some() {
-                            let gone = self.close_panel();
-                            Task::batch([gone, self.open_panel()])
-                        } else {
-                            Task::none()
-                        };
-                        Task::batch([close, open, panel])
-                    }
+                    // The menu moves to the strip's new side with it.
+                    Effect::Rebuild => self.rebuild(),
                     Effect::Quit => std::process::exit(0),
                 };
             }
-            Message::Screen(name, area) => {
+            Message::Screen(monitor, area) => {
+                let name = monitor.name.clone();
+                self.monitors.retain(|other| other.name != name);
+                self.monitors.push(monitor);
                 self.areas.retain(|(other, _)| *other != name);
                 if let Some(area) = area {
                     self.areas.push((name.clone(), area));
@@ -814,12 +895,34 @@ impl App {
                     println!("edgemon: monitor {name}");
                     self.screens.push(name);
                 }
+                return self.settle();
             }
             Message::ScreenRemoved(name) => {
                 self.screens.retain(|screen| *screen != name);
+                self.monitors.retain(|screen| screen.name != name);
                 self.areas.retain(|(other, _)| *other != name);
+                return self.settle();
             }
-            Message::OnScreen(id, name) if self.window == Some(id) => self.output = Some(name),
+            Message::OnScreen(id, name) if self.window == Some(id) => {
+                self.output = Some(name.clone());
+                let before = self.under.replace(name.clone());
+                let floating = !self.controller.config.pinned && !self.on.fill;
+                match before {
+                    // A window with a title bar, dragged to another monitor.
+                    // The first report only says where it was opened.
+                    Some(before) if floating && before != name => {
+                        let fills = self.monitors.iter().any(|screen| {
+                            screen.name == name && screen.fills(&self.controller.config.fill)
+                        });
+                        let effect = self.controller.moved_to(&name, fills);
+                        self.on.screen = Some(name);
+                        if effect == Effect::Rebuild {
+                            return self.rebuild();
+                        }
+                    }
+                    _ => return self.settle(),
+                }
+            }
             // Closed by the user or the desktop, not by us: treat it as hidden.
             Message::Closed(id) if self.window == Some(id) => {
                 self.window = None;
@@ -843,7 +946,20 @@ impl App {
                 ShellEvent::OutputAdded(output) | ShellEvent::OutputUpdated(output) => {
                     let area = output.info.logical_position.zip(output.info.logical_size);
                     let area = area.map(|((x, y), (w, h))| [x, y, w, h].map(|n| n as f32));
-                    output.info.name.map(|name| Message::Screen(name, area))
+                    let info = &output.info;
+                    let mode = info.modes.iter().find(|mode| mode.current);
+                    let size = |(w, h): (i32, i32)| (w.max(0) as u32, h.max(0) as u32);
+                    let millimetres = Some(size(info.physical_size)).filter(|s| s.0 > 0 && s.1 > 0);
+                    let pixels = mode.map(|mode| mode.dimensions).or(info.logical_size);
+                    info.name.clone().map(|name| {
+                        let monitor = screen::Screen {
+                            name,
+                            pixels: pixels.map_or((0, 0), size),
+                            millimetres,
+                            primary: false,
+                        };
+                        Message::Screen(monitor, area)
+                    })
                 }
                 ShellEvent::WindowOutputChanged { window, output } => output
                     .and_then(|output| output.info.name.clone())
@@ -875,7 +991,7 @@ impl App {
     }
 
     fn view(&self, window: window::Id) -> Element<'_, Message> {
-        if self.panel == Some(window) {
+        if self.panel == Some(window) && self.window != Some(window) {
             return panel::view(self.panel_scene()).map(Message::from);
         }
         // `responsive` tells us how long the strip really is.
@@ -884,7 +1000,12 @@ impl App {
                 .width(Length::Fill)
                 .height(Length::Fill)
                 .padding(cards::MARGIN);
-        art::behind(self.look(), strip.into())
+        let strip = art::behind(self.look(), strip.into());
+        if self.on.fill && self.panel == Some(window) {
+            let page = move || panel::view(self.panel_scene()).map(Message::from);
+            return strip::over(strip, page, self.height);
+        }
+        strip
     }
 
     fn scene(&self) -> Scene<'_> {
@@ -901,6 +1022,7 @@ impl App {
             }),
             fans: self.fan_labels(),
             offered: &Card::ALL,
+            filled: self.on.fill,
         }
     }
 
@@ -915,6 +1037,12 @@ impl App {
             opened: self.page_opened,
             offered: &Card::ALL,
             screens: &self.screens,
+            on: self.screen_name().map(|name| {
+                let slim =
+                    self.monitors.iter().any(|screen| screen.name == name && screen.is_slim());
+                let choice = self.controller.config.fill.get(&name).copied();
+                panel::OnScreen { name, filled: self.on.fill, choice, slim }
+            }),
             can_reserve: true,
             needs_access: false,
             startup: self.startup,

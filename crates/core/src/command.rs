@@ -41,6 +41,8 @@ pub enum Command {
     ToggleReserve,
     NextSize,
     NextScreen,
+    /// Fill the screen EdgeMon is on, or not; `None` goes by its shape.
+    Fill(Option<bool>),
     /// A width picked directly, one of `THICKNESS`.
     Thickness(u32),
     /// A monitor picked directly, by its place in the desktop's list.
@@ -76,7 +78,7 @@ pub enum Command {
 
 impl Command {
     /// `name` is the word without dashes; `value` is used by `dock`, `dial`, `graph`,
-    /// `card`, `card-up` and `pick`.
+    /// `card`, `card-up`, `pick` and `fill`.
     pub fn parse(name: &str, value: Option<&str>) -> Option<Self> {
         Some(match name {
             "toggle" => Self::Toggle,
@@ -88,6 +90,12 @@ impl Command {
             "reserve" => Self::ToggleReserve,
             "size" => Self::NextSize,
             "screen" => Self::NextScreen,
+            "fill" => Self::Fill(match value? {
+                "auto" => None,
+                "yes" => Some(true),
+                "no" => Some(false),
+                _ => return None,
+            }),
             "thickness" => Self::Thickness(value?.parse().ok()?),
             "screen-number" => Self::Screen(value?.parse().ok()?),
             "menu" => Self::Menu,
@@ -127,6 +135,9 @@ impl Command {
             Self::ToggleReserve => "reserve".into(),
             Self::NextSize => "size".into(),
             Self::NextScreen => "screen".into(),
+            Self::Fill(None) => "fill auto".into(),
+            Self::Fill(Some(true)) => "fill yes".into(),
+            Self::Fill(Some(false)) => "fill no".into(),
             Self::Thickness(width) => format!("thickness {width}"),
             Self::Screen(number) => format!("screen-number {number}"),
             Self::Menu => "menu".into(),
@@ -171,6 +182,9 @@ mod tests {
             Command::NextScreen,
             Command::Thickness(140),
             Command::Screen(1),
+            Command::Fill(None),
+            Command::Fill(Some(true)),
+            Command::Fill(Some(false)),
             Command::Menu,
             Command::Page(Page::Position),
             Command::Dial(Card::Ram),

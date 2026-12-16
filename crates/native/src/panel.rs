@@ -52,6 +52,18 @@ pub struct Shortcut {
     pub change: Change,
 }
 
+/// How the strip sits on its screen.
+#[derive(Debug, Clone)]
+pub struct OnScreen {
+    pub name: String,
+    /// It has the whole screen.
+    pub filled: bool,
+    /// What was chosen for this screen; `None` goes by its shape.
+    pub choice: Option<bool>,
+    /// Its shape says it is a case screen or the like.
+    pub slim: bool,
+}
+
 /// Everything needed to draw the panel.
 pub struct Scene<'a> {
     pub config: &'a Config,
@@ -66,6 +78,8 @@ pub struct Scene<'a> {
     pub offered: &'a [Card],
     /// Monitor names, as the desktop reports them.
     pub screens: &'a [String],
+    /// The screen the strip is on, when that is known, and how it sits there.
+    pub on: Option<OnScreen>,
     /// Whether other windows can be kept out from under the strip.
     pub can_reserve: bool,
     /// That is switched on, but the system has not allowed it yet (macOS).
@@ -454,14 +468,34 @@ fn position_page<'a>(scene: &Scene) -> Vec<Element<'a, Action>> {
         (name.to_string(), config.thickness == width, message)
     });
 
-    let mut page = vec![
-        section(look, "Edge of the screen", container(screen).center_x(Length::Fill).into()),
-        section(look, "Window", docked),
-        section(look, "Size", choose(look, sizes.collect())),
-    ];
+    // With the whole screen there is no edge, window or size to choose.
+    let filled = scene.on.as_ref().is_some_and(|on| on.filled);
+    let mut page = Vec::new();
+    if !filled {
+        page.push(section(look, "Edge of the screen", container(screen).center_x(Length::Fill).into()));
+        page.push(section(look, "Window", docked));
+        page.push(section(look, "Size", choose(look, sizes.collect())));
+    }
+    if let Some(on) = &scene.on {
+        let options = [("Automatic", None), ("Yes", Some(true)), ("No", Some(false))].map(
+            |(label, choice)| {
+                let message = Action::Command(Command::Fill(choice));
+                (label.to_string(), on.choice == choice, message)
+            },
+        );
+        let why = match (on.choice, on.slim) {
+            (Some(true), _) => "This screen is always filled.",
+            (Some(false), _) => "This screen is never filled.",
+            (None, true) => "This screen is slim, so it is filled.",
+            (None, false) => "Not a slim screen, so the strip stays on an edge.",
+        };
+        let block = column![choose(look, options.to_vec()), hint(look, why)].spacing(6);
+        page.push(section(look, "Fill this screen", block.into()));
+    }
 
     if scene.screens.len() > 1 {
-        let current = config.monitor.as_ref().unwrap_or(&scene.screens[0]);
+        let on = scene.on.as_ref().map(|on| &on.name);
+        let current = on.or(config.monitor.as_ref()).unwrap_or(&scene.screens[0]);
         let mut list = Column::new().spacing(4);
         for (number, name) in scene.screens.iter().enumerate() {
             let chosen = name == current;
@@ -475,7 +509,7 @@ fn position_page<'a>(scene: &Scene) -> Vec<Element<'a, Action>> {
         page.push(section(look, "Screen", list.into()));
     }
 
-    if scene.can_reserve {
+    if scene.can_reserve && !filled {
         let label = if cfg!(target_os = "macos") {
             "Move windows out of the way"
         } else {
@@ -638,6 +672,12 @@ mod tests {
             opened: Instant::now() - std::time::Duration::from_secs(5),
             offered: &Card::ALL,
             screens,
+            on: Some(OnScreen {
+                name: screens.first().cloned().unwrap_or_else(|| "Built-in Display".into()),
+                filled: false,
+                choice: None,
+                slim: false,
+            }),
             can_reserve: true,
             needs_access: config.reserve,
             startup: true,

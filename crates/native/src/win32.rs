@@ -10,6 +10,7 @@ use std::cell::{Cell, RefCell};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
+use edgemon_core::screen;
 use edgemon_core::config::Area;
 use edgemon_core::theme::Rgb;
 use edgemon_core::Edge;
@@ -20,16 +21,17 @@ use windows_sys::Win32::Graphics::Dwm::{
     DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND, DWMWCP_ROUND,
 };
 use windows_sys::Win32::Graphics::Gdi::{
-    EnumDisplayMonitors, GetDC, GetMonitorInfoW, GetPixel, ReleaseDC, CLR_INVALID, HDC, HMONITOR,
-    MONITORINFOEXW,
+    EnumDisplayDevicesW, EnumDisplayMonitors, GetDC, GetMonitorInfoW, GetPixel, ReleaseDC,
+    CLR_INVALID, DISPLAY_DEVICEW, HDC, HMONITOR, MONITORINFOEXW,
 };
+use windows_sys::Win32::System::Registry::{RegGetValueW, HKEY_LOCAL_MACHINE, RRF_RT_REG_BINARY};
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::System::Threading::GetCurrentProcessId;
 use windows_sys::Win32::UI::HiDpi::{
     AdjustWindowRectExForDpi, GetDpiForMonitor, MDT_EFFECTIVE_DPI,
 };
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-    GetAsyncKeyState, ReleaseCapture, SetCapture, VK_ESCAPE,
+    GetAsyncKeyState, ReleaseCapture, SetCapture, VK_ESCAPE, VK_LBUTTON,
 };
 use windows_sys::Win32::UI::Shell::{
     SHAppBarMessage, ABE_BOTTOM, ABE_LEFT, ABE_RIGHT, ABE_TOP, ABM_NEW, ABM_QUERYPOS,
@@ -37,7 +39,7 @@ use windows_sys::Win32::UI::Shell::{
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
-use crate::desktop::{Place, Show};
+use crate::desktop::{Place, Placed, Seen, Show};
 use crate::strip::Slide;
 
 /// Nothing outside this module needs the usable part of the screen.
@@ -130,12 +132,53 @@ struct Screen {
     work: Box4,
     primary: bool,
     scale: f64,
+    /// The glass, from the monitor's EDID.
+    millimetres: Option<(u32, u32)>,
 }
 
 impl Screen {
     fn pixels(&self, points: f64) -> i32 {
         (points * self.scale).round() as i32
     }
+}
+
+/// The size of the glass on a display adapter's monitor. Windows keeps a copy
+/// of each monitor's EDID in the registry, under the name in its device path.
+fn millimetres(adapter: &[u16]) -> Option<(u32, u32)> {
+    // SAFETY: the structure is sized as the call requires.
+    let path = unsafe {
+        let mut monitor: DISPLAY_DEVICEW = std::mem::zeroed();
+        monitor.cb = std::mem::size_of::<DISPLAY_DEVICEW>() as u32;
+        // 1 asks for the device path.
+        if EnumDisplayDevicesW(adapter.as_ptr(), 0, &mut monitor, 1) == 0 {
+            return None;
+        }
+        let end = monitor.DeviceID.iter().position(|c| *c == 0).unwrap_or(0);
+        String::from_utf16_lossy(&monitor.DeviceID[..end])
+    };
+    // `\\?\DISPLAY#model#instance#{class}`
+    let mut parts = path.split('#').skip(1);
+    let (model, instance) = (parts.next()?, parts.next()?);
+    let key = format!(
+        "SYSTEM\\CurrentControlSet\\Enum\\DISPLAY\\{model}\\{instance}\\Device Parameters\0"
+    );
+    let key: Vec<u16> = key.encode_utf16().collect();
+    let value: Vec<u16> = "EDID\0".encode_utf16().collect();
+    let mut edid = [0u8; 512];
+    let mut length = edid.len() as u32;
+    // SAFETY: the names end in a zero, and the buffer's length goes with it.
+    let answer = unsafe {
+        RegGetValueW(
+            HKEY_LOCAL_MACHINE,
+            key.as_ptr(),
+            value.as_ptr(),
+            RRF_RT_REG_BINARY,
+            std::ptr::null_mut(),
+            edid.as_mut_ptr().cast(),
+            &mut length,
+        )
+    };
+    (answer == 0).then(|| screen::edid_millimetres(&edid[..length as usize])).flatten()
 }
 
 unsafe extern "system" fn one_screen(
@@ -164,6 +207,7 @@ unsafe extern "system" fn one_screen(
                 work: Box4::from(info.monitorInfo.rcWork),
                 primary: info.monitorInfo.dwFlags & MONITORINFOF_PRIMARY != 0,
                 scale: f64::from(x) / 96.0,
+                millimetres: millimetres(&info.szDevice),
             });
         }
     }
@@ -181,13 +225,52 @@ fn screens() -> Vec<Screen> {
     list
 }
 
-/// The screen asked for, or the main one.
-fn chosen<'a>(screens: &'a [Screen], wanted: Option<&str>) -> Option<&'a Screen> {
+fn describe(screens: &[Screen]) -> Vec<screen::Screen> {
     screens
         .iter()
-        .find(|screen| Some(screen.name.as_str()) == wanted)
-        .or_else(|| screens.iter().find(|screen| screen.primary))
-        .or_else(|| screens.first())
+        .map(|one| screen::Screen {
+            name: one.name.clone(),
+            pixels: (one.all.width().max(0) as u32, one.all.height().max(0) as u32),
+            millimetres: one.millimetres,
+            primary: one.primary,
+        })
+        .collect()
+}
+
+/// The screens there are now, and the one the window's middle is over.
+pub fn look(window: &dyn iced::window::Window) -> Seen {
+    let screens = screens();
+    let under = handle(window).and_then(|window| {
+        let mut at = RECT { left: 0, top: 0, right: 0, bottom: 0 };
+        // SAFETY: the window is ours and the rectangle is ours to fill.
+        if unsafe { GetWindowRect(window, &mut at) } == 0 {
+            return None;
+        }
+        let (x, y) = ((at.left + at.right) / 2, (at.top + at.bottom) / 2);
+        let over = |one: &&Screen| {
+            (one.all.left..one.all.right).contains(&x) && (one.all.top..one.all.bottom).contains(&y)
+        };
+        screens.iter().find(over).map(|one| one.name.clone())
+    });
+    // SAFETY: only asks about a button.
+    let held = unsafe { GetAsyncKeyState(i32::from(VK_LBUTTON)) } < 0;
+    Seen { screens: describe(&screens), under, held }
+}
+
+/// The screen to go on, else the main one, and whether to fill it.
+fn chosen<'a>(screens: &'a [Screen], place: &Place) -> Option<(&'a Screen, screen::Placement)> {
+    let here = screens.iter().find(|screen| screen.primary).or_else(|| screens.first())?;
+    let on = screen::place(
+        &describe(screens),
+        place.screen.as_deref(),
+        Some(&here.name),
+        &place.fill,
+    );
+    let one = screens
+        .iter()
+        .find(|screen| Some(screen.name.as_str()) == on.screen.as_deref())
+        .unwrap_or(here);
+    Some((one, on))
 }
 
 fn handle(window: &dyn iced::window::Window) -> Option<HWND> {
@@ -224,6 +307,8 @@ enum Kind {
     /// The strip docked to an edge: no frame, never takes the keyboard.
     Docked,
     Floating,
+    /// A whole screen: as a docked strip, without reserved room.
+    Fill,
     /// A page of the menu, which can take the keyboard for choosing a key.
     Page,
 }
@@ -232,7 +317,9 @@ enum Kind {
 /// after it has made the window and before the window is shown.
 fn dress(window: HWND, kind: Kind) {
     let (frame, extra) = match kind {
-        Kind::Docked => (WS_POPUP, WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_LAYERED),
+        Kind::Docked | Kind::Fill => {
+            (WS_POPUP, WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_LAYERED)
+        }
         Kind::Floating => (WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU, WS_EX_TOOLWINDOW | WS_EX_LAYERED),
         Kind::Page => (WS_POPUP, WS_EX_TOOLWINDOW | WS_EX_LAYERED),
     };
@@ -256,7 +343,7 @@ fn dress(window: HWND, kind: Kind) {
     // Our own slide is the only animation wanted.
     dwm(window, DWMWA_TRANSITIONS_FORCEDISABLED, 1i32);
     match kind {
-        Kind::Docked => {
+        Kind::Docked | Kind::Fill => {
             dwm(window, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND);
             // No thin outline along the screen's edge.
             dwm(window, DWMWA_BORDER_COLOR, 0xFFFF_FFFEu32);
@@ -396,8 +483,11 @@ pub fn describe_screens() -> Vec<String> {
         .into_iter()
         .map(|screen| {
             let at = |b: Box4| format!("{}x{} at {},{}", b.width(), b.height(), b.left, b.top);
+            let size = screen
+                .millimetres
+                .map_or("size not reported".into(), |(w, h)| format!("{w}x{h} mm"));
             format!(
-                "{}: {}, usable {}, scale {:.0} %{}",
+                "{}: {}, usable {}, scale {:.0} %, {size}{}",
                 screen.name,
                 at(screen.all),
                 at(screen.work),
@@ -418,28 +508,37 @@ pub fn frame_of(window: &dyn iced::window::Window) -> Option<[f64; 4]> {
 pub fn focus(window: &dyn iced::window::Window) {
     if let Some(window) = handle(window) {
         // SAFETY: the window is ours. Windows only allows this just after input.
-        unsafe { SetForegroundWindow(window) };
+        unsafe {
+            // A filled screen's menu is in the window that otherwise never
+            // takes the keyboard; `upkeep` leaves that as it is until closed.
+            let extra = GetWindowLongPtrW(window, GWL_EXSTYLE) as u32;
+            SetWindowLongPtrW(window, GWL_EXSTYLE, (extra & !WS_EX_NOACTIVATE) as isize);
+            SetForegroundWindow(window)
+        };
     }
 }
 
-/// Move the window into place and show it. Returns the names of the screens
-/// there are. An `unseen` window is left see-through, for `slide` to bring on.
-pub fn place(
-    window: &dyn iced::window::Window,
-    place: &Place,
-    unseen: bool,
-) -> (Vec<String>, Option<Usable>) {
+/// Move the window into place and show it. Answers with the screens there are
+/// and the one it went on. An `unseen` window is left see-through, for `slide`
+/// to bring on.
+pub fn place(window: &dyn iced::window::Window, place: &Place, unseen: bool) -> Placed {
     let screens = screens();
-    let names = screens.iter().map(|screen| screen.name.clone()).collect();
-    let (Some(window), Some(screen)) = (handle(window), chosen(&screens, place.screen.as_deref()))
-    else {
-        return (names, None);
+    let mut placed = Placed { screens: describe(&screens), ..Placed::default() };
+    let (Some(window), Some((screen, on))) = (handle(window), chosen(&screens, place)) else {
+        return placed;
     };
+    placed.on = on;
     MOVING.store(0, Ordering::SeqCst);
     SLIDES.fetch_add(1, Ordering::SeqCst);
     UNSEEN.set(unseen);
     STOOD_ASIDE.set(false);
-    if place.docked {
+    if placed.on.fill {
+        unreserve();
+        dress(window, Kind::Fill);
+        alpha(window, if unseen { 0 } else { 255 });
+        HOME.set(Some(screen.all));
+        set_rect(window, screen.all, HWND_TOPMOST);
+    } else if place.docked {
         dress(window, Kind::Docked);
         alpha(window, if unseen { 0 } else { 255 });
         // Sliding on, the room is asked for at the end, so windows move once.
@@ -474,7 +573,7 @@ pub fn place(
     }
     // SAFETY: shown without taking the keyboard from the program in use.
     unsafe { ShowWindow(window, SW_SHOWNOACTIVATE) };
-    (names, Some(()))
+    placed
 }
 
 /// The program in front covers this whole screen, as a game or a video does.
@@ -537,12 +636,12 @@ pub fn upkeep(window: &dyn iced::window::Window, place: &Place) -> bool {
     if UNSEEN.get() || MOVING.load(Ordering::SeqCst) != 0 {
         return false;
     }
-    if !place.docked {
+    let screens = screens();
+    let Some((screen, on)) = chosen(&screens, place) else { return false };
+    if !place.docked && !on.fill {
         repair(window, Kind::Floating);
         return false;
     }
-    let screens = screens();
-    let Some(screen) = chosen(&screens, place.screen.as_deref()) else { return false };
     let aside = full_screen_on(screen);
     if aside != STOOD_ASIDE.get() {
         STOOD_ASIDE.set(aside);
@@ -552,8 +651,14 @@ pub fn upkeep(window: &dyn iced::window::Window, place: &Place) -> bool {
     if aside {
         return true;
     }
-    repair(window, Kind::Docked);
-    let home = docked(window, screen, place, place.reserve);
+    let home = if on.fill {
+        repair(window, Kind::Fill);
+        unreserve();
+        screen.all
+    } else {
+        repair(window, Kind::Docked);
+        docked(window, screen, place, place.reserve)
+    };
     HOME.set(Some(home));
     // SAFETY: as above.
     let topmost = unsafe { GetWindowLongPtrW(window, GWL_EXSTYLE) } as u32 & WS_EX_TOPMOST != 0;
@@ -600,8 +705,8 @@ pub fn slide(
     done: impl Fn() + Send + 'static,
 ) {
     let screens = screens();
-    let (Some(window), Some(screen), Some(home)) =
-        (handle(window), chosen(&screens, place.screen.as_deref()), HOME.get())
+    let (Some(window), Some((screen, on)), Some(home)) =
+        (handle(window), chosen(&screens, place), HOME.get())
     else {
         UNSEEN.set(false);
         return done();
@@ -621,8 +726,11 @@ pub fn slide(
         Edge::Top => home.top <= at_edge.top,
         Edge::Bottom => home.bottom >= at_edge.bottom,
     };
-    let fades = onto_another || !flush;
-    let far = if fades {
+    // A filled screen only fades.
+    let fades = on.fill || onto_another || !flush;
+    let far = if on.fill {
+        0
+    } else if fades {
         screen.pixels(NUDGE)
     } else {
         screen.pixels(f64::from(place.thickness))
@@ -725,8 +833,7 @@ pub fn place_panel(
     show: Show,
 ) {
     let screens = screens();
-    let (Some(window), Some(screen)) = (handle(window), chosen(&screens, place.screen.as_deref()))
-    else {
+    let (Some(window), Some((screen, _))) = (handle(window), chosen(&screens, place)) else {
         return;
     };
     let strip = match HOME.get().filter(|_| place.docked) {

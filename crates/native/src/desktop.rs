@@ -2,6 +2,7 @@
 //! What differs between the two is in `appkit.rs` and `win32.rs`.
 
 use std::cell::Cell;
+use std::collections::BTreeMap;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
@@ -13,6 +14,7 @@ use edgemon_core::mac_media as remote;
 #[cfg(windows)]
 use edgemon_core::win_media as remote;
 use edgemon_core::media::{self, Control, Playing};
+use edgemon_core::screen;
 use edgemon_core::sensors::{self, Reading, Sensors};
 use edgemon_core::theme::Rgb;
 use edgemon_core::{Command, Controller, Edge, Effect, Page};
@@ -51,6 +53,30 @@ pub struct Place {
     /// asked; macOS needs `room`.
     #[cfg_attr(target_os = "macos", allow(dead_code))]
     pub reserve: bool,
+    /// Screens chosen to be filled, or not.
+    pub fill: BTreeMap<String, bool>,
+}
+
+/// The desktop, looked at again while the window is up.
+#[derive(Debug, Clone, Default)]
+pub struct Seen {
+    pub screens: Vec<screen::Screen>,
+    /// The screen the window is over.
+    pub under: Option<String>,
+    /// The mouse button is down.
+    pub held: bool,
+}
+
+/// Where a window ended up.
+#[derive(Debug, Clone, Default)]
+pub struct Placed {
+    /// The screens there are.
+    pub screens: Vec<screen::Screen>,
+    /// The screen it is on, and whether it has all of it.
+    pub on: screen::Placement,
+    /// The usable part of that screen, for keeping other windows out.
+    #[cfg_attr(windows, allow(dead_code))]
+    pub usable: Option<platform::Usable>,
 }
 
 /// How a page's window is put in place.
@@ -119,9 +145,10 @@ enum Message {
     Theme(String),
     /// The colour picker answered; `true` is the second colour.
     Picked(bool, Option<Rgb>),
-    /// The window is in place: the screens there are, and the usable part of
-    /// the one it is on.
-    Placed((Vec<String>, Option<platform::Usable>)),
+    /// The window is in place.
+    Placed(Placed),
+    /// What the desktop looks like now.
+    Looked(Seen),
     /// The new window has had time to draw: slide it on.
     Appear,
     /// The strip has finished sliding on.
@@ -220,6 +247,11 @@ struct App {
     /// Counts slides, so a hide that was overtaken does not close the window.
     slides: u64,
     screens: Vec<String>,
+    /// What is known about each, and which one the strip is on.
+    monitors: Vec<screen::Screen>,
+    on: screen::Placement,
+    /// The menu was open when the window was rebuilt.
+    reopen: bool,
     /// The usable part of the strip's screen, for keeping windows out.
     #[cfg(target_os = "macos")]
     usable: Option<platform::Usable>,
@@ -316,6 +348,9 @@ impl App {
             placed: false,
             slides: 0,
             screens: Vec::new(),
+            monitors: Vec::new(),
+            on: screen::Placement::default(),
+            reopen: false,
             #[cfg(target_os = "macos")]
             usable: None,
             #[cfg(target_os = "macos")]
@@ -384,7 +419,34 @@ impl App {
             screen: config.monitor.clone(),
             floating,
             reserve: config.reserve,
+            fill: config.fill.clone(),
         }
+    }
+
+    /// The same, for a window that is up: it stays on the screen it went on.
+    fn placed_at(&self) -> Place {
+        let mut place = self.place();
+        place.screen = self.on.screen.clone().or(place.screen);
+        place
+    }
+
+    /// Screens that come, go or are turned, and a window dragged to another.
+    fn look_around(&self) -> Task<Message> {
+        match self.window {
+            Some(id) if self.placed && self.controller.visible => {
+                window::run(id, |window| platform::look(window)).map(Message::Looked)
+            }
+            _ => Task::none(),
+        }
+    }
+
+    /// Close the window and open it again as the settings now have it.
+    fn rebuild(&mut self) -> Task<Message> {
+        // The menu goes back up once the new window is placed.
+        self.reopen = self.panel.is_some();
+        let panel = self.close_panel();
+        let close = self.close();
+        Task::batch([panel, close, self.open(false)])
     }
 
     /// Open the window: `sliding` on from its edge, or simply there.
@@ -443,7 +505,7 @@ impl App {
             return Task::none();
         };
         self.slides += 1;
-        let (number, place) = (self.slides, self.place());
+        let (number, place) = (self.slides, self.placed_at());
         window::run(id, move |window| {
             let (sender, receiver) = oneshot::channel();
             let sender = Cell::new(Some(sender));
@@ -484,7 +546,7 @@ impl App {
         #[cfg(windows)]
         if let Some(id) = self.window {
             if self.placed && self.controller.visible {
-                let place = self.place();
+                let place = self.placed_at();
                 return window::run(id, move |window| platform::upkeep(window, &place))
                     .map(Message::Aside);
             }
@@ -496,6 +558,14 @@ impl App {
     /// until the page has said how tall it is.
     fn open_panel(&mut self) -> Task<Message> {
         if self.window.is_none() || self.panel.is_some() {
+            return Task::none();
+        }
+        // A filled screen has no room beside it: the page goes over the cards.
+        if self.on.fill {
+            self.panel = self.window;
+            self.page_opened = Instant::now();
+            self.problem = None;
+            self.height = panel::HEIGHT;
             return Task::none();
         }
         let (id, opened) = window::open(window::Settings {
@@ -519,7 +589,10 @@ impl App {
         let (Some(strip), Some(panel)) = (self.window, self.panel) else {
             return Task::none();
         };
-        let place = self.place();
+        if strip == panel {
+            return Task::none();
+        }
+        let place = self.placed_at();
         let size = (f64::from(panel::WIDTH), f64::from(self.height));
         let end = f64::from(strip::button_end(self.page, FanBar::None, place.edge.is_vertical()));
         window::run(strip, |window| platform::frame_of(window)).then(move |strip| {
@@ -544,7 +617,7 @@ impl App {
     fn close_panel(&mut self) -> Task<Message> {
         self.stop_listening();
         self.waiting = None;
-        match self.panel.take() {
+        match self.panel.take().filter(|id| Some(*id) != self.window) {
             Some(id) => window::close(id),
             None => Task::none(),
         }
@@ -613,7 +686,8 @@ impl App {
     #[cfg(target_os = "macos")]
     fn keep_room(&mut self) {
         let config = &self.controller.config;
-        let wanted = config.reserve && config.pinned && self.controller.visible;
+        let wanted =
+            config.reserve && config.pinned && self.controller.visible && !self.on.fill;
         let space = self.usable.filter(|_| wanted).map(|screen| Space {
             screen,
             edge: config.edge,
@@ -650,7 +724,7 @@ impl App {
                     self.trusted = room::trusted();
                 }
                 self.refresh();
-                return self.upkeep();
+                return Task::batch([self.upkeep(), self.look_around()]);
             }
             Message::ToggleMenu => return self.toggle_menu(),
             Message::Page(page) => return self.show_page(page),
@@ -702,13 +776,51 @@ impl App {
             }
             Message::Unfocused(id) if self.panel == Some(id) => self.stop_listening(),
             Message::Pressed(..) | Message::Unfocused(_) | Message::Redraw => {}
-            Message::Placed((screens, _usable)) => {
-                self.screens = screens;
+            Message::Looked(seen) => {
+                let floating = !self.controller.config.pinned && !self.on.fill;
+                let change = screen::change(
+                    &self.monitors,
+                    &seen.screens,
+                    self.on.screen.as_deref(),
+                    seen.under.as_deref(),
+                    floating,
+                    seen.held,
+                );
+                match change {
+                    screen::Change::Nothing => {}
+                    // A second look may arrive before the new window is placed.
+                    screen::Change::Replace if self.placed => return self.rebuild(),
+                    screen::Change::Replace => {}
+                    screen::Change::Moved(name) => {
+                        let fills = self.monitors.iter().any(|screen| {
+                            screen.name == name && screen.fills(&self.controller.config.fill)
+                        });
+                        let effect = self.controller.moved_to(&name, fills);
+                        self.on.screen = Some(name);
+                        if effect == Effect::Rebuild && self.placed {
+                            return self.rebuild();
+                        }
+                    }
+                }
+            }
+            Message::Placed(placed) => {
+                self.screens = placed.screens.iter().map(|screen| screen.name.clone()).collect();
+                self.monitors = placed.screens;
+                self.on = placed.on;
+                // A screen it fills is one to come back to.
+                if let Some(screen) = self.on.screen.as_ref().filter(|_| self.on.fill) {
+                    if self.controller.config.monitor.is_none() {
+                        self.controller.remember_screen(screen);
+                    }
+                }
                 #[cfg(target_os = "macos")]
                 {
-                    self.usable = _usable;
+                    self.usable = placed.usable;
                 }
                 self.placed = true;
+                if std::mem::take(&mut self.reopen) {
+                    return self.open_panel();
+                }
                 // A new edge or size: the open page follows the strip.
                 let show = if self.waiting.is_some() { Show::Hidden } else { Show::Staying };
                 return self.beside_strip(show);
@@ -772,7 +884,22 @@ impl App {
             // No fan control here: fans are only watched.
             Message::Command(Command::Boost | Command::FanAuto) => {}
             Message::Command(command) => {
-                let effect = self.controller.apply(command, &self.screens);
+                let effect = match command {
+                    Command::Fill(choice) => match &self.on.screen {
+                        Some(screen) => self.controller.set_fill(screen, choice),
+                        None => Effect::Nothing,
+                    },
+                    _ => {
+                        // "The next screen" counts from the one it is on.
+                        let unpicked = self.controller.config.monitor.is_none();
+                        if let Some(on) = self.on.screen.as_ref() {
+                            if command == Command::NextScreen && unpicked {
+                                self.controller.remember_screen(on);
+                            }
+                        }
+                        self.controller.apply(command, &self.screens)
+                    }
+                };
                 if command == Command::ToggleReserve {
                     #[cfg(target_os = "macos")]
                     {
@@ -811,8 +938,7 @@ impl App {
                         {
                             self.usable = None;
                         }
-                        let close = self.close();
-                        Task::batch([close, self.open(false)])
+                        self.rebuild()
                     }
                     Effect::Quit => {
                         #[cfg(target_os = "macos")]
@@ -875,7 +1001,7 @@ impl App {
     }
 
     fn view(&self, window: window::Id) -> Element<'_, Message> {
-        if self.panel == Some(window) {
+        if self.panel == Some(window) && self.window != Some(window) {
             return panel::view(self.panel_scene()).map(Message::from);
         }
         // `responsive` tells us how long the strip really is.
@@ -884,7 +1010,12 @@ impl App {
                 .width(Length::Fill)
                 .height(Length::Fill)
                 .padding(cards::MARGIN);
-        art::behind(self.look(), strip.into())
+        let strip = art::behind(self.look(), strip.into());
+        if self.on.fill && self.panel.is_some() {
+            let page = move || panel::view(self.panel_scene()).map(Message::from);
+            return strip::over(strip, page, self.height);
+        }
+        strip
     }
 
     fn scene(&self) -> Scene<'_> {
@@ -901,7 +1032,15 @@ impl App {
             }),
             fans: None,
             offered: &Card::ALL,
+            filled: self.on.fill,
         }
+    }
+
+    fn on_screen(&self) -> Option<panel::OnScreen> {
+        let name = self.on.screen.clone()?;
+        let slim = self.monitors.iter().any(|screen| screen.name == name && screen.is_slim());
+        let choice = self.controller.config.fill.get(&name).copied();
+        Some(panel::OnScreen { name, filled: self.on.fill, choice, slim })
     }
 
     fn panel_scene(&self) -> panel::Scene<'_> {
@@ -916,6 +1055,7 @@ impl App {
             opened: if self.waiting.is_some() { Instant::now() } else { self.page_opened },
             offered: &Card::ALL,
             screens: &self.screens,
+            on: self.on_screen(),
             can_reserve: true,
             #[cfg(target_os = "macos")]
             needs_access: self.controller.config.reserve && !self.trusted,

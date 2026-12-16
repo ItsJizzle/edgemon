@@ -102,6 +102,45 @@ impl Controller {
         self.save();
     }
 
+    /// Fill `screen`, the one EdgeMon is on, or not; `None` goes by its
+    /// shape. EdgeMon stays on it either way.
+    pub fn set_fill(&mut self, screen: &str, choice: Option<bool>) -> Effect {
+        let before = self.config.clone();
+        self.config.monitor = Some(screen.into());
+        match choice {
+            Some(fill) => self.config.fill.insert(screen.into(), fill),
+            None => self.config.fill.remove(screen),
+        };
+        if self.config == before {
+            return Effect::Nothing;
+        }
+        self.save();
+        if self.visible {
+            Effect::Rebuild
+        } else {
+            self.set_visible(true)
+        }
+    }
+
+    /// Keep to `screen` from now on.
+    pub fn remember_screen(&mut self, screen: &str) {
+        if self.config.monitor.as_deref() != Some(screen) {
+            self.config.monitor = Some(screen.into());
+            self.save();
+        }
+    }
+
+    /// The window has been dragged to `screen`. It only changes how it sits
+    /// there if that screen is one to fill.
+    pub fn moved_to(&mut self, screen: &str, fills: bool) -> Effect {
+        self.remember_screen(screen);
+        if fills {
+            Effect::Rebuild
+        } else {
+            Effect::Nothing
+        }
+    }
+
     /// `screens` lists the monitor names the desktop reports.
     pub fn apply(&mut self, command: Command, screens: &[String]) -> Effect {
         match command {
@@ -230,6 +269,26 @@ impl Controller {
 mod tests {
     use super::*;
     use crate::config::{Card, Dial, Edge};
+
+    #[test]
+    fn filling_is_chosen_for_the_screen_edgemon_is_on() {
+        let mut c = Controller::new(Config::default(), None);
+        assert_eq!(c.set_fill("bar", Some(false)), Effect::Rebuild);
+        assert_eq!(c.config.fill.get("bar"), Some(&false));
+        assert_eq!(c.config.monitor.as_deref(), Some("bar"), "it stays on that screen");
+        assert_eq!(c.set_fill("bar", Some(false)), Effect::Nothing);
+        assert_eq!(c.set_fill("bar", None), Effect::Rebuild);
+        assert!(c.config.fill.is_empty());
+    }
+
+    #[test]
+    fn a_dragged_window_is_remembered_and_changes_only_on_a_screen_to_fill() {
+        let mut c = Controller::new(Config::default(), None);
+        assert_eq!(c.moved_to("main", false), Effect::Nothing);
+        assert_eq!(c.config.monitor.as_deref(), Some("main"));
+        assert_eq!(c.moved_to("bar", true), Effect::Rebuild);
+        assert_eq!(c.config.monitor.as_deref(), Some("bar"));
+    }
 
     #[test]
     fn a_picked_colour_selects_the_wallpaper_theme() {

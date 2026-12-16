@@ -80,6 +80,8 @@ pub struct Scene<'a> {
     pub fans: Option<FanLabels>,
     /// The cards this build can fill.
     pub offered: &'a [Card],
+    /// The strip has a whole screen, not an edge of one.
+    pub filled: bool,
 }
 
 /// What the fan buttons say.
@@ -101,11 +103,31 @@ impl FanLabels {
     }
 }
 
-/// The cards, with the fan and menu buttons pinned at the end.
+/// Across the buttons beside a filled screen's cards, or under them.
+const FILL_SIDE: f32 = 72.0;
+const FILL_UNDER: f32 = 48.0;
+
+/// The room a filled screen's buttons take off the side of a wide one, or off
+/// the bottom of a tall one.
+fn fill_bar(wide: bool) -> f32 {
+    if wide {
+        FILL_SIDE
+    } else {
+        FILL_UNDER
+    }
+}
+
+/// The cards, with the fan and menu buttons pinned at the end. A filled screen
+/// has them down the right if it is wide, along the bottom if it is tall.
 pub fn view<'a>(scene: Scene<'a>, size: Size) -> Element<'a, Action> {
     let config = scene.config;
-    let vertical = config.edge.is_vertical();
-    let cross = config.thickness.saturating_sub(8) as f32;
+    let filled = scene.filled;
+    let (vertical, cross, edge) = if filled {
+        let wide = size.width >= size.height;
+        (wide, fill_bar(wide), if wide { Edge::Right } else { Edge::Bottom })
+    } else {
+        (config.edge.is_vertical(), config.thickness.saturating_sub(8) as f32, config.edge)
+    };
     let look = scene.look;
 
     let held = FanLabels::bar(scene.fans.as_ref());
@@ -123,19 +145,52 @@ pub fn view<'a>(scene: Scene<'a>, size: Size) -> Element<'a, Action> {
     // The cards make way for the menu's buttons.
     let menu = scene.menu.map(|open| {
         room -= buttons_length(vertical) + GAP;
-        page_buttons(look, config.edge, open, cross)
+        page_buttons(look, edge, open, cross)
     });
 
     let past = Some((scene.history, Instant::now()));
     let panels = panels(config, scene.offered, scene.reading, scene.playing, past);
-    let grid = cards::grid(panels, cross, room, vertical);
     let dial = |card| match card {
         Card::Clock => Action::Command(Command::ClockFormat),
         card => Action::Command(Command::Dial(card)),
     };
-    let body = cards::view(grid, look, scene.art, vertical, Action::Media, Action::MoveCard, dial);
+    let grid = if filled {
+        let beside = cross + GAP;
+        if vertical {
+            cards::tiles(panels, size.width - beside, size.height)
+        } else {
+            let buttons = menu.as_ref().map_or(0.0, |_| PAGE_UNDER + GAP);
+            cards::tiles(panels, size.width, size.height - beside - buttons)
+        }
+    } else {
+        cards::grid(panels, cross, room, vertical)
+    };
+    // A filled screen's cards are in rows, whichever way it is turned.
+    let rows = filled || vertical;
+    let body = cards::view(grid, look, scene.art, rows, Action::Media, Action::MoveCard, dial);
 
     let body = container(body).width(Length::Fill).height(Length::Fill);
+    if filled {
+        let body = body.center_x(Length::Fill).center_y(Length::Fill);
+        return if vertical {
+            let buttons = Column::new()
+                .push(iced::widget::Space::new().height(Length::Fill))
+                .push(menu)
+                .push(bar)
+                .spacing(GAP)
+                .width(cross)
+                .align_x(Alignment::Center);
+            Row::new().push(body).push(buttons).spacing(GAP).into()
+        } else {
+            let right = |part| container(part).align_right(Length::Fill);
+            Column::new()
+                .push(body)
+                .push(menu.map(right))
+                .push(right(container(bar).height(cross).into()))
+                .spacing(GAP)
+                .into()
+        };
+    }
     if vertical {
         Column::new()
             .push(body.center_x(Length::Fill))
@@ -161,6 +216,8 @@ pub fn view<'a>(scene: Scene<'a>, size: Size) -> Element<'a, Action> {
 /// on a top or bottom one.
 const PAGE_HEIGHT: f32 = controls::MENU_HEIGHT;
 const PAGE_WIDTH: f32 = 64.0;
+/// The page buttons' height when they are in a row under a filled screen.
+const PAGE_UNDER: f32 = if FILL_UNDER < 40.0 { FILL_UNDER } else { 40.0 };
 
 fn button_along(vertical: bool) -> f32 {
     if vertical {
@@ -215,6 +272,34 @@ fn page_buttons<'a>(look: &Style, edge: Edge, open: Open, cross: f32) -> Element
     }
 }
 
+/// A menu page drawn over a filled screen, next to the buttons, where the
+/// screen is too full for a window beside it.
+pub fn over<'a, M: 'a + Clone>(
+    cards: Element<'a, M>,
+    page: impl Fn() -> Element<'a, M> + 'a,
+    height: u32,
+) -> Element<'a, M> {
+    let page = iced::widget::responsive(move |size| {
+        let wide = size.width >= size.height;
+        // Past the buttons: beside them, or above both rows of them.
+        let (right, bottom) = if wide {
+            (cards::MARGIN + FILL_SIDE + GAP, cards::MARGIN)
+        } else {
+            (cards::MARGIN, cards::MARGIN + FILL_UNDER + PAGE_UNDER + 2.0 * GAP)
+        };
+        let tall = (height as f32).min(size.height - bottom - cards::MARGIN).max(80.0);
+        let wide = (crate::panel::WIDTH as f32).min(size.width - right - cards::MARGIN);
+        // Presses on the page stay on it, off the cards underneath.
+        let page = iced::widget::opaque(container(page()).width(wide).height(tall));
+        container(page)
+            .align_right(Length::Fill)
+            .align_bottom(Length::Fill)
+            .padding(iced::Padding { right, bottom, ..iced::Padding::ZERO })
+            .into()
+    });
+    iced::widget::stack![cards, page].into()
+}
+
 /// True while the menu's buttons are still arriving, so more frames are needed.
 pub fn menu_moving(scene: &Scene) -> bool {
     scene.menu.is_some_and(|open| {
@@ -266,6 +351,11 @@ pub fn graph_moving(scene: &Scene) -> bool {
 
 /// How long until the next graph frame, from what the graphs hold now.
 pub fn graph_frame(scene: &Scene) -> Duration {
+    // Across a whole screen every frame costs as much as several on a strip,
+    // so those stay at the calmer rate to keep under 1 % of the machine.
+    if scene.filled {
+        return crate::graph::CALM;
+    }
     let past = Some((scene.history, Instant::now()));
     let panels = panels(scene.config, scene.offered, scene.reading, scene.playing, past);
     // About the height of a plot on a side edge.
@@ -382,6 +472,7 @@ mod tests {
             menu: None,
             fans: None,
             offered: &Card::ALL,
+            filled: false,
         };
         let mut screen =
             iced_test::Simulator::with_size(iced::Settings::default(), size, view(scene, size));
@@ -434,6 +525,7 @@ mod tests {
             menu: None,
             fans: None,
             offered: &Card::ALL,
+            filled: false,
         };
         let size = Size::new(96.0, 600.0);
         let strip = view(scene, size);
@@ -505,6 +597,7 @@ mod tests {
                         menu: None,
                         fans: None,
                         offered: &Card::ALL,
+                        filled: false,
                     };
                     view(scene, size)
                 });
@@ -524,6 +617,134 @@ mod tests {
         let shot = screen.snapshot(&Theme::Dark).expect("drawing");
         let file = std::path::Path::new(&folder).join("spacing.png");
         assert!(shot.matches_image(file).expect("saving"));
+    }
+
+    /// A filled screen: everything on it, nothing outside it, clickable.
+    #[test]
+    fn a_filled_screen_holds_every_card() {
+        let mut sensors = edgemon_core::sensors::Mock::default();
+        let reading = edgemon_core::sensors::Sensors::read(&mut sensors, true);
+        let playing = edgemon_core::media::mock();
+        let config = Config::default();
+        let made = panels(&config, &Card::ALL, &reading, Some(&playing), None);
+        // Case screens at their usual scaling, upright too, and ordinary ones.
+        let sizes = [
+            (1635.0, 480.0),
+            (1848.0, 480.0),
+            (472.0, 1900.0),
+            (472.0, 1200.0),
+            (1350.0, 800.0),
+            (722.0, 480.0),
+        ];
+        for (width, height) in sizes {
+            let grid = cards::tiles(made.clone(), width, height);
+            let cells: usize = grid.lanes.iter().map(Vec::len).sum();
+            assert_eq!(cells, made.len(), "{width}x{height}");
+            let tall: f32 = grid.lanes.iter().map(|lane| lane[0].height + GAP).sum();
+            assert!((tall - GAP - height).abs() < 1.0, "{width}x{height}: {tall}");
+            for lane in &grid.lanes {
+                let wide: f32 = lane.iter().map(|cell| cell.width + GAP).sum();
+                assert!((wide - GAP - width).abs() < 1.0, "{width}x{height}: {wide}");
+            }
+            // Nothing is too small to read.
+            let small = grid.lanes.iter().flatten().map(|cell| cell.scale).fold(9.0, f32::min);
+            assert!(small >= 0.8, "{width}x{height}: text at {small}");
+        }
+    }
+
+    /// Filled screens as they are drawn: `EDGEMON_SNAPSHOTS=/folder`.
+    #[test]
+    fn fill_snapshots() {
+        let Some(folder) = std::env::var_os("EDGEMON_SNAPSHOTS") else {
+            return;
+        };
+        use edgemon_core::sensors::Sensors;
+        let mut sensors = edgemon_core::sensors::Mock::default();
+        let (mut history, start) = (History::default(), Instant::now() - Duration::from_secs(64));
+        let mut reading = sensors.read(true);
+        for second in 0..64 {
+            reading = sensors.read(true);
+            history.push(start + Duration::from_secs(second), &reading);
+        }
+        let playing = edgemon_core::media::mock();
+        let folder = std::path::Path::new(&folder);
+        let shots: [(&str, (f32, f32), &str, bool, bool); 8] = [
+            ("edge", (1707.0, 480.0), "neon", false, false),
+            ("edge-menu", (1707.0, 480.0), "crimson", true, false),
+            ("lian-li", (1920.0, 480.0), "cyberpunk", false, false),
+            ("upright", (480.0, 1920.0), "dracula", false, false),
+            ("upright-menu", (480.0, 1280.0), "synthwave", true, false),
+            ("stream", (1422.0, 800.0), "neon", false, false),
+            ("stream-page", (1422.0, 800.0), "neon", true, true),
+            ("upright-page", (480.0, 1280.0), "mono", true, true),
+        ];
+        for (name, (width, height), theme, open, page) in shots {
+            let config = Config {
+                theme: theme.into(),
+                graphs: vec![Card::Cpu, Card::Network],
+                ..Config::default()
+            };
+            let all = styles(&config);
+            let look = all.iter().find(|s| s.id == theme).unwrap_or(&all[0]);
+            let size = Size::new(width, height);
+            let scene = || Scene {
+                config: &config,
+                look,
+                reading: &reading,
+                history: &history,
+                playing: Some(&playing),
+                art: None,
+                menu: open.then(|| Open {
+                    opened: Instant::now() - Duration::from_secs(5),
+                    page: page.then_some(Page::Settings),
+                }),
+                fans: None,
+                offered: &Card::ALL,
+                filled: true,
+            };
+            let inner = Size::new(width - 8.0, height - 8.0);
+            let whole: Element<'_, Action> = container(view(scene(), inner))
+                .width(width)
+                .height(height)
+                .padding(cards::MARGIN)
+                .into();
+            let whole = crate::art::behind(look, whole);
+            let whole = if page {
+                let settings = || -> Element<'_, Action> {
+                    crate::panel::view(crate::panel::Scene {
+                        config: &config,
+                        look,
+                        themes: &all,
+                        reading: &reading,
+                        page: Page::Settings,
+                        opened: Instant::now() - Duration::from_secs(5),
+                        offered: &Card::ALL,
+                        screens: &[],
+                        on: None,
+                        can_reserve: true,
+                        needs_access: false,
+                        startup: false,
+                        shortcut: crate::panel::Shortcut {
+                            keys: None,
+                            listening: false,
+                            problem: None,
+                            change: crate::panel::Change::Elsewhere,
+                        },
+                        fans: None,
+                    })
+                };
+                over(whole, settings, 360)
+            } else {
+                whole
+            };
+            let background = look.background;
+            let whole: Element<'_, Action> =
+                container(whole).style(move |_| background.into()).into();
+            let mut screen =
+                iced_test::Simulator::with_size(iced::Settings::default(), size, whole);
+            let shot = screen.snapshot(&Theme::Dark).expect("drawing");
+            assert!(shot.matches_image(folder.join(format!("fill-{name}.png"))).expect("saving"));
+        }
     }
 
     /// A strip with its menu open, `since` after ☰ was pressed.
@@ -547,6 +768,7 @@ mod tests {
             }),
             fans: None,
             offered: &Card::ALL,
+            filled: false,
         }
     }
 

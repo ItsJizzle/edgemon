@@ -15,6 +15,7 @@ pub mod hotkey;
 mod install;
 pub mod ipc;
 pub mod media;
+pub mod screen;
 #[cfg(target_os = "linux")]
 pub mod mpris;
 #[cfg(target_os = "linux")]
@@ -54,6 +55,7 @@ Options (with EdgeMon already running, these control it):
   --reserve       reserve screen space on/off (docked only)
   --size          next thickness
   --screen        next monitor
+  --fill WHICH    fill the screen EdgeMon is on: auto, yes or no
   --dial NAME     next reading on a dial: cpu, gpu, ram, vram or disk
   --card NAME     show or hide a card: clock, media, cpu, gpu, ram, vram,
                   disk, network, fans, uptime or processes
@@ -102,7 +104,7 @@ pub fn start(variant: &str) -> Option<Launch> {
                 let name = other.trim_start_matches("--");
                 let value = match name {
                     "dock" | "dial" | "graph" | "card" | "card-up" | "pick" | "thickness"
-                    | "screen-number" | "page" => args.next(),
+                    | "screen-number" | "page" | "fill" => args.next(),
                     _ => None,
                 };
                 command = Command::parse(name, value.as_deref());

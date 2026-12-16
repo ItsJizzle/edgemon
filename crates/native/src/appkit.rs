@@ -6,21 +6,24 @@ use std::ptr::NonNull;
 
 use block2::RcBlock;
 use edgemon_core::config::Area;
+use edgemon_core::screen;
 use edgemon_core::theme::Rgb;
 use edgemon_core::Edge;
 use objc2::rc::Retained;
 use objc2::MainThreadMarker;
 use objc2_app_kit::{
     NSAnimatablePropertyContainer, NSAnimationContext, NSApplication,
-    NSApplicationActivationPolicy, NSColor, NSColorSampler, NSColorSpace, NSScreen, NSView,
-    NSWindow, NSWindowAnimationBehavior, NSWindowCollectionBehavior,
+    NSApplicationActivationPolicy, NSColor, NSColorSampler, NSColorSpace, NSEvent, NSScreen,
+    NSStatusWindowLevel, NSView, NSWindow, NSWindowAnimationBehavior, NSWindowCollectionBehavior,
+    NSWindowStyleMask,
 };
-use objc2_foundation::{NSPoint, NSRect, NSSize};
+use objc2_core_graphics::CGDisplayScreenSize;
+use objc2_foundation::{ns_string, NSNumber, NSPoint, NSRect, NSSize};
 use objc2_quartz_core::{kCACornerCurveContinuous, CAMediaTimingFunction};
 use raw_window_handle::RawWindowHandle;
 
 use crate::cards::WINDOW_RADIUS;
-use crate::desktop::{Place, Show};
+use crate::desktop::{Place, Placed, Seen, Show};
 use crate::room::Rect;
 
 /// The usable part of a screen, which `room` keeps windows out of.
@@ -82,16 +85,63 @@ fn ns_window(window: &dyn iced::window::Window) -> Option<Retained<NSWindow>> {
     view.window()
 }
 
-/// The screen asked for, or the one in use.
-fn chosen(mtm: MainThreadMarker, place: &Place) -> Option<Retained<NSScreen>> {
+/// For a monitor that reports no size, macOS makes one up at 72 dots per inch:
+/// a whole number of pixels, which a real size in millimetres all but never is.
+fn invented(millimetres: f64) -> bool {
+    let pixels = millimetres * 72.0 / 25.4;
+    (pixels - pixels.round()).abs() < 0.005
+}
+
+/// The size of a screen's glass in millimetres, if it says.
+fn millimetres(screen: &NSScreen) -> Option<(u32, u32)> {
+    let number = screen.deviceDescription().objectForKey(ns_string!("NSScreenNumber"))?;
+    let id = number.downcast_ref::<NSNumber>()?.unsignedIntValue();
+    let size = CGDisplayScreenSize(id);
+    let real = !(invented(size.width) && invented(size.height));
+    (size.width > 0.0 && size.height > 0.0 && real)
+        .then(|| (size.width.round() as u32, size.height.round() as u32))
+}
+
+/// What is known about each screen there is.
+fn describe(screens: &[Retained<NSScreen>]) -> Vec<screen::Screen> {
+    screens
+        .iter()
+        .zip(names(screens))
+        .enumerate()
+        .map(|(at, (one, name))| {
+            let (size, scale) = (one.frame().size, one.backingScaleFactor());
+            let pixels = |points: f64| (points * scale).round() as u32;
+            screen::Screen {
+                name,
+                pixels: (pixels(size.width), pixels(size.height)),
+                millimetres: millimetres(one),
+                primary: at == 0,
+            }
+        })
+        .collect()
+}
+
+/// The screens there are now, and the one the window is over.
+pub fn look(window: &dyn iced::window::Window) -> Seen {
+    let Some(mtm) = MainThreadMarker::new() else { return Seen::default() };
     let screens = NSScreen::screens(mtm).to_vec();
-    let names = names(&screens);
-    place
-        .screen
-        .as_ref()
-        .and_then(|wanted| names.iter().position(|name| name == wanted))
-        .map(|at| screens[at].clone())
-        .or_else(|| NSScreen::mainScreen(mtm))
+    let known = describe(&screens);
+    let under = ns_window(window)
+        .and_then(|window| window.screen())
+        .and_then(|one| screens.iter().position(|other| other.frame() == one.frame()))
+        .map(|at| known[at].name.clone());
+    Seen { screens: known, under, held: NSEvent::pressedMouseButtons() != 0 }
+}
+
+/// The screen to go on, else the main one, and whether to fill it. The main one
+/// is the screen with the menu bar, whichever is in use.
+fn chosen(mtm: MainThreadMarker, place: &Place) -> Option<(Retained<NSScreen>, screen::Placement)> {
+    let screens = NSScreen::screens(mtm).to_vec();
+    let known = describe(&screens);
+    let here = known.first().map(|one| one.name.as_str());
+    let on = screen::place(&known, place.screen.as_deref(), here, &place.fill);
+    let at = known.iter().position(|one| Some(&one.name) == on.screen.as_ref())?;
+    Some((screens[at].clone(), on))
 }
 
 /// Round the corners as the system rounds its own windows. A window with a
@@ -174,7 +224,7 @@ pub fn place_panel(
     show: Show,
 ) {
     let found = MainThreadMarker::new()
-        .and_then(|mtm| Some((ns_window(window)?, chosen(mtm, place)?.visibleFrame())));
+        .and_then(|mtm| Some((ns_window(window)?, chosen(mtm, place)?.0.visibleFrame())));
     let Some((ns_window, area)) = found else { return };
     let strip = match strip.filter(|_| !place.docked) {
         Some([x, y, w, h]) => NSRect::new(NSPoint::new(x, y), NSSize::new(w, h)),
@@ -222,27 +272,24 @@ pub fn place_panel(
     NSAnimationContext::runAnimationGroup(&changes);
 }
 
-/// Move the window into place. Returns the names of the screens there are, and
-/// the usable part of the screen the window went on, counted as for `Rect`.
-/// An `unseen` window is left see-through, to be brought on by `slide`.
-pub fn place(
-    window: &dyn iced::window::Window,
-    place: &Place,
-    unseen: bool,
-) -> (Vec<String>, Option<Rect>) {
+/// Move the window into place. Answers with the screens there are, the one it
+/// went on, and that one's usable part, counted as for `Rect`. An `unseen`
+/// window is left see-through, to be brought on by `slide`.
+pub fn place(window: &dyn iced::window::Window, place: &Place, unseen: bool) -> Placed {
     let Some(mtm) = MainThreadMarker::new() else {
         eprintln!("edgemon: the window can only be placed from the main thread");
-        return (Vec::new(), None);
+        return Placed::default();
     };
     let screens = NSScreen::screens(mtm).to_vec();
-    let names = names(&screens);
+    let mut placed = Placed { screens: describe(&screens), ..Placed::default() };
 
     let Some(ns_window) = ns_window(window) else {
-        return (names, None);
+        return placed;
     };
-    let Some(screen) = chosen(mtm, place) else {
-        return (names, None);
+    let Some((screen, on)) = chosen(mtm, place) else {
+        return placed;
     };
+    placed.on = on;
     let usable = screen.visibleFrame();
     // Windows are counted down from the top of the first screen.
     let main_height = screens.first().map_or(0.0, |first| first.frame().size.height);
@@ -253,7 +300,10 @@ pub fn place(
         height: usable.size.height,
     };
 
-    if place.docked {
+    if placed.on.fill {
+        ns_window.setStyleMask(NSWindowStyleMask::Borderless);
+    }
+    if place.docked || placed.on.fill {
         ns_window.setCollectionBehavior(
             NSWindowCollectionBehavior::CanJoinAllSpaces
                 | NSWindowCollectionBehavior::Stationary
@@ -263,10 +313,17 @@ pub fn place(
         ns_window.setHasShadow(false);
         // macOS has its own shrink and fade for closing windows; `slide` is enough.
         ns_window.setAnimationBehavior(NSWindowAnimationBehavior::None);
-        round(&ns_window);
+        // A whole screen has square corners of its own.
+        if !placed.on.fill {
+            round(&ns_window);
+        }
     }
     let mut rect = frame(screen.visibleFrame(), place);
-    if !place.docked {
+    if placed.on.fill {
+        // All of it, over the menu bar and the Dock.
+        rect = screen.frame();
+        ns_window.setLevel(NSStatusWindowLevel);
+    } else if !place.docked {
         // The size asked for is the strip's own; the title bar comes on top.
         rect = ns_window.frameRectForContentRect(rect);
     }
@@ -274,7 +331,8 @@ pub fn place(
     ns_window.setFrame_display(rect, true);
     ns_window.setAlphaValue(if unseen { 0.0 } else { 1.0 });
     ns_window.orderFrontRegardless();
-    (names, Some(usable))
+    placed.usable = Some(usable);
+    placed
 }
 
 /// Seconds to come on, and to leave: leaving is quicker.
@@ -302,16 +360,18 @@ pub fn slide(
     let found = MainThreadMarker::new().and_then(|mtm| {
         Some((ns_window(window)?, chosen(mtm, place)?, NSScreen::screens(mtm).to_vec()))
     });
-    let Some((ns_window, screen, screens)) = found else {
+    let Some((ns_window, (screen, on), screens)) = found else {
         return done();
     };
+    // A filled screen only fades, as a floating window does.
+    let docked = place.docked && !on.fill;
 
     let own = area(screen.frame());
     let onto_another = screens
         .iter()
         .any(|other| place.edge.leads_to(own, area(other.frame())));
-    let fades = !place.docked || onto_another;
-    let far = if !place.docked {
+    let fades = !docked || onto_another;
+    let far = if !docked {
         0.0
     } else if onto_another {
         NUDGE
@@ -319,7 +379,7 @@ pub fn slide(
         f64::from(place.thickness)
     };
     let there = ns_window.frame();
-    let home = if place.docked { frame(screen.visibleFrame(), place) } else { there };
+    let home = if docked { frame(screen.visibleFrame(), place) } else { there };
     let (dx, dy) = match place.edge {
         Edge::Left => (-far, 0.0),
         Edge::Right => (far, 0.0),
@@ -398,6 +458,7 @@ mod tests {
             screen: None,
             floating: (96, 400),
             reserve: false,
+            fill: Default::default(),
         };
         let r = frame(area, &place);
         (r.origin.x, r.origin.y, r.size.width, r.size.height)
@@ -413,6 +474,12 @@ mod tests {
     }
 
     #[test]
+    fn a_made_up_screen_size_is_told_from_a_real_one() {
+        assert!(invented(2560.0 * 25.4 / 72.0) && invented(720.0 * 25.4 / 72.0));
+        assert!([355.0, 100.0, 217.0, 54.0, 291.0, 189.0].iter().all(|&mm| !invented(mm)));
+    }
+
+    #[test]
     fn the_menu_opens_beside_the_strip_and_on_screen() {
         let area = NSRect::new(NSPoint::new(0.0, 60.0), NSSize::new(1470.0, 864.0));
         let menu = |edge, docked, height, end| {
@@ -423,6 +490,7 @@ mod tests {
                 screen: None,
                 floating: (96, 400),
                 reserve: false,
+                fill: Default::default(),
             };
             let r = beside(frame(area, &place), area, edge, (320.0, height), end);
             (r.origin.x, r.origin.y, r.size.width, r.size.height)

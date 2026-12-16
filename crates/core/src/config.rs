@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -164,6 +165,9 @@ pub struct Config {
     pub reserve: bool,
     /// Monitor name. `None` lets the desktop choose.
     pub monitor: Option<String>,
+    /// Screens EdgeMon has been told to fill, or not to, by name. A screen not
+    /// listed is filled if it is a slim one.
+    pub fill: BTreeMap<String, bool>,
     pub cpu_dial: Dial,
     pub gpu_dial: Dial,
     pub ram_dial: Dial,
@@ -236,6 +240,7 @@ impl Default for Config {
             pinned: true,
             reserve: false,
             monitor: None,
+            fill: BTreeMap::new(),
             cpu_dial: Dial::default(),
             gpu_dial: Dial::default(),
             details: true,
