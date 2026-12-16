@@ -176,6 +176,20 @@ function Hotkey([byte[]]$keys) {
     foreach ($k in $keys) { [Win]::Key($k, $false) }
     Start-Sleep -Milliseconds 800
 }
+# A new Windows 11 machine opens its Start menu when it feels like it, over
+# whatever is being tried.
+function Close-Start {
+    $owner = 0
+    foreach ($name in "StartMenuExperienceHost", "SearchHost") {
+        foreach ($p in @(Get-Process -Name $name -ErrorAction SilentlyContinue)) {
+            $front = [Win]::GetForegroundWindow()
+            if (@([Win]::Windows($p.Id) | Where-Object { $_.Handle -eq $front }).Count) {
+                Write-Host "  closing the Start menu"
+                Hotkey 0x1B
+            }
+        }
+    }
+}
 # Is the strip where docking to this edge should put it, `thick` pixels wide?
 function Check-Docked($edge, [int]$thick, $area, [string]$what) {
     $s = Strip
@@ -292,7 +306,11 @@ Start-Sleep -Seconds 2
 Check (((Area) -join ",") -eq ($free -join ",")) "reserving off gives the room back"
 
 Section "Full-screen programs"
+(New-Object -ComObject Shell.Application).MinimizeAll()
+Start-Sleep -Seconds 1
+Close-Start
 $full = Start-Window "EdgeMon-full" '$f.FormBorderStyle = "None"; $f.BackColor = "Black"; $f.StartPosition = "Manual"; $f.Bounds = [Windows.Forms.Screen]::PrimaryScreen.Bounds'
+Close-Start
 Click ([int]($size[0] / 3)) ([int]($size[1] / 2))
 Check (Wait-Until { (Shown).Count -eq 0 } 8) "the strip stands aside"
 Shot "03-full-screen"
@@ -343,15 +361,17 @@ foreach ($page in "cards", "themes", "position", "settings") {
     Shot "07-page-$page"
     if ($page -eq "settings" -and $panel) {
         $run = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Run"
+        Close-Start
         Click ($panel.X + $panel.W - 40) ($panel.Y + 32)
         Start-Sleep -Seconds 1
         $entry = (Get-ItemProperty $run -ErrorAction SilentlyContinue).EdgeMon
         Write-Host "  start-up entry: $entry"
         Shot "08-startup-on"
         Check ([bool]$entry) "switching on start at log in adds the start-up entry"
+        Close-Start
         Click ($panel.X + $panel.W - 40) ($panel.Y + 32)
-        Start-Sleep -Seconds 1
-        Check (-not (Get-ItemProperty $run -ErrorAction SilentlyContinue).EdgeMon) "switching it off removes it"
+        Check (Wait-Until { -not (Get-ItemProperty $run -ErrorAction SilentlyContinue).EdgeMon } 5) "switching it off removes it"
+        Shot "08-startup-off"
     }
     Tell --page $page
     Check (Wait-Until { (Shown).Count -eq 1 } 8) "and closes"
@@ -395,7 +415,6 @@ Check (@(Shown | Where-Object { $_.W -ge $size[0] }).Count -eq 1) "the picker is
 Click 450 450
 Check (Wait-Until { @(Shown | Where-Object { $_.W -ge $size[0] }).Count -eq 0 } 8) "and goes after a click"
 Start-Sleep -Seconds 1
-Get-Content (Join-Path $Out "app.log") | Write-Host
 $picked = Setting "wallpaper_main"
 Check ($picked -eq "#3366cc") "the colour clicked is the colour kept ($picked)"
 Stop-Process -Id $swatch.Id -Force

@@ -28,7 +28,9 @@ use windows_sys::Win32::System::Threading::GetCurrentProcessId;
 use windows_sys::Win32::UI::HiDpi::{
     AdjustWindowRectExForDpi, GetDpiForMonitor, MDT_EFFECTIVE_DPI,
 };
-use windows_sys::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, SetCapture, VK_ESCAPE};
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+    GetAsyncKeyState, ReleaseCapture, SetCapture, VK_ESCAPE,
+};
 use windows_sys::Win32::UI::Shell::{
     SHAppBarMessage, ABE_BOTTOM, ABE_LEFT, ABE_RIGHT, ABE_TOP, ABM_NEW, ABM_QUERYPOS,
     ABM_REMOVE, ABM_SETPOS, APPBARDATA,
@@ -809,11 +811,6 @@ unsafe extern "system" fn picking(
                 finish(None);
                 0
             }
-            // Switched away to another program.
-            WM_ACTIVATEAPP if wparam == 0 => {
-                finish(None);
-                0
-            }
             WM_CLOSE => {
                 finish(None);
                 0
@@ -822,6 +819,11 @@ unsafe extern "system" fn picking(
         }
     }
 }
+
+/// How often the picker looks for Escape and puts itself back on top.
+const PICK_TICK: u32 = 40;
+/// A picker nobody uses goes away by itself, rather than sit over the screen.
+const PICK_LONGEST: Duration = Duration::from_secs(60);
 
 /// The colour of one point on the screen.
 fn pixel((x, y): (i32, i32)) -> Option<Rgb> {
@@ -836,7 +838,7 @@ fn pixel((x, y): (i32, i32)) -> Option<Rgb> {
 }
 
 /// Let the user click anywhere to take that colour. `done` gets it, or `None`
-/// after Escape or a right click. A sheet almost too faint to see covers the
+/// after Escape, a right click or a minute of nothing. A sheet almost too faint to see covers the
 /// screens so the click goes nowhere else; EdgeMon reads only the one point.
 pub fn pick_colour(done: impl FnOnce(Option<Rgb>) + Send + 'static) {
     std::thread::spawn(move || {
@@ -873,20 +875,37 @@ pub fn pick_colour(done: impl FnOnce(Option<Rgb>) + Send + 'static) {
             PICKED.set((None, false));
             ShowWindow(sheet, SW_SHOW);
             SetForegroundWindow(sheet);
+            SetTimer(sheet, 1, PICK_TICK, None);
+            let began = Instant::now();
             let mut message: MSG = std::mem::zeroed();
             while !PICKED.get().1 && GetMessageW(&mut message, std::ptr::null_mut(), 0, 0) > 0 {
+                if message.message == WM_TIMER {
+                    // Another program may take the keyboard, or open over the
+                    // sheet: Escape still has to work and a click still land.
+                    if GetAsyncKeyState(i32::from(VK_ESCAPE)) < 0 || began.elapsed() > PICK_LONGEST {
+                        break;
+                    }
+                    SetWindowPos(
+                        sheet,
+                        HWND_TOPMOST,
+                        0,
+                        0,
+                        0,
+                        0,
+                        SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+                    );
+                }
                 TranslateMessage(&message);
                 DispatchMessageW(&message);
             }
+            ReleaseCapture();
             DestroyWindow(sheet);
             // Wait for the sheet to be gone from the screen before reading it.
             DwmFlush();
             PICKED.get().0
         };
         std::thread::sleep(Duration::from_millis(60));
-        let colour = at.and_then(pixel);
-        println!("edgemon: colour picked at {at:?}: {colour:?}");
-        done(colour);
+        done(at.and_then(pixel));
     });
 }
 
