@@ -58,6 +58,8 @@ thread_local! {
     static HOME: Cell<Option<Box4>> = const { Cell::new(None) };
     /// The window holding reserved room, and the room it asked for.
     static RESERVED: RefCell<Option<(isize, Option<Box4>)>> = const { RefCell::new(None) };
+    /// The taskbar the room was asked of. A new one knows nothing about it.
+    static SHELL: Cell<isize> = const { Cell::new(0) };
     /// The strip is out of the way of a full-screen program.
     static STOOD_ASIDE: Cell<bool> = const { Cell::new(false) };
     /// The strip is open but not yet brought on.
@@ -328,6 +330,13 @@ fn along(area: Box4, edge: Edge, thickness: i32) -> Box4 {
 /// keeps it clear of the taskbar, and maximised windows clear of it.
 fn reserve(window: HWND, screen: &Screen, edge: Edge, thickness: i32) -> Box4 {
     let key = window as isize;
+    let class: Vec<u16> = "Shell_TrayWnd\0".encode_utf16().collect();
+    // SAFETY: the name ends in a zero.
+    let shell = unsafe { FindWindowW(class.as_ptr(), std::ptr::null()) } as isize;
+    // Explorer restarting drops everything it was holding for others.
+    if SHELL.replace(shell) != shell {
+        RESERVED.set(None);
+    }
     let held = RESERVED.with_borrow(|held| *held);
     if held.is_none_or(|(other, _)| other != key) {
         unreserve();
@@ -479,6 +488,12 @@ fn full_screen_on(screen: &Screen) -> bool {
         let mut owner = 0;
         GetWindowThreadProcessId(front, &mut owner);
         if owner == GetCurrentProcessId() {
+            return false;
+        }
+        // Overlays that let clicks through or never take the keyboard are not
+        // what the user is looking at.
+        let extra = GetWindowLongPtrW(front, GWL_EXSTYLE) as u32;
+        if extra & (WS_EX_TRANSPARENT | WS_EX_NOACTIVATE) != 0 {
             return false;
         }
         let mut class = [0u16; 64];

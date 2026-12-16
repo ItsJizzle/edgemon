@@ -522,9 +522,19 @@ Cost "hidden" 30
 Tell --show
 Start-Sleep -Seconds 3
 
-Section "Killed while holding room"
+Section "The desktop shell restarting"
 Tell --reserve
 Start-Sleep -Seconds 3
+Check ((Area)[2] -eq ($free[2] - 96)) "room is held"
+Get-Process explorer -ErrorAction SilentlyContinue | Stop-Process -Force
+Start-Sleep -Seconds 5
+if (-not (Get-Process explorer -ErrorAction SilentlyContinue)) { Start-Process explorer.exe }
+Check (Wait-Until { (Area)[2] -eq ($free[2] - 96) } 30) "room is held again after it restarts (usable $((Area) -join ','))"
+Start-Sleep -Seconds 2
+Check-Docked "right" 96 $free "still docked"
+Shot "17-after-shell-restart"
+
+Section "Killed while holding room"
 Check ((Area)[2] -eq ($free[2] - 96)) "room is held"
 Stop-Process -Id $script:App.Id -Force
 Start-Sleep -Seconds 4

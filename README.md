@@ -122,7 +122,7 @@ Get the file for your computer from the [latest release](https://github.com/ItsJ
 
 1. Run `EdgeMon-Setup.exe`. Windows shows **Windows protected your PC**: click **More info**, then **Run anyway**.
 2. Click through the installer. It installs for you only and does not ask for administrator rights.
-3. The strip appears on the right edge. There is no taskbar button.
+3. The strip appears on the right edge. There is no taskbar button or tray icon: if it is hidden, press **Ctrl + Alt + E** or open EdgeMon again from the Start menu. To quit, use **☰ > Settings > Quit EdgeMon**.
 
 The one installer covers both Intel/AMD and ARM computers. To run it without installing, take [EdgeMon-windows-x64.exe](https://github.com/ItsJizzle/edgemon/releases/latest/download/EdgeMon-windows-x64.exe) or [EdgeMon-windows-arm64.exe](https://github.com/ItsJizzle/edgemon/releases/latest/download/EdgeMon-windows-arm64.exe) and double-click it.
 
