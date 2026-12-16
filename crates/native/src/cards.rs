@@ -54,6 +54,9 @@ pub struct Style {
 pub const WINDOW_RADIUS: f32 = 20.0;
 /// The space between the strip's edge and its cards.
 pub const MARGIN: f32 = 4.0;
+/// The window's corner, one margin in: what cards and buttons take on a Mac, so
+/// that their curves run alongside the window's.
+pub const INNER_RADIUS: f32 = WINDOW_RADIUS - MARGIN;
 
 fn color(Rgb(r, g, b): Rgb) -> Color {
     Color::from_rgb8(r, g, b)
@@ -100,7 +103,7 @@ impl Style {
     /// window's, one margin in; elsewhere each theme has its own.
     pub fn card_corner(&self, scale: f32) -> f32 {
         if cfg!(target_os = "macos") {
-            WINDOW_RADIUS - MARGIN
+            INNER_RADIUS
         } else {
             self.corner * scale
         }
@@ -1297,7 +1300,7 @@ impl Swatch<'_> {
             let shape = canvas::Path::rounded_rectangle(
                 Point::ORIGIN,
                 Size::new(width, height),
-                style.corner.min(8.0).into(),
+                crate::controls::tile_corner(style).into(),
             );
             frame.fill(&shape, style.panel);
         }

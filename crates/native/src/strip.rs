@@ -156,7 +156,7 @@ pub fn view<'a>(scene: Scene<'a>, size: Size) -> Element<'a, Action> {
 
 /// A page button's size along the strip: its height on a side strip, its width
 /// on a top or bottom one.
-const PAGE_HEIGHT: f32 = 26.0;
+const PAGE_HEIGHT: f32 = controls::MENU_HEIGHT;
 const PAGE_WIDTH: f32 = 64.0;
 
 fn button_along(vertical: bool) -> f32 {

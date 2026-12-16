@@ -243,7 +243,8 @@ fn section<'a>(look: &Style, heading: &str, content: Element<'a, Action>) -> Ele
 
 /// A plate behind things that belong together.
 fn plate<'a>(look: &Style, content: Element<'a, Action>) -> Element<'a, Action> {
-    let (fill, edge, radius) = (look.panel, look.border, controls::radius(look) + 2.0);
+    let radius = if cfg!(target_os = "macos") { controls::radius(look) } else { controls::radius(look) + 2.0 };
+    let (fill, edge) = (look.panel, look.border);
     container(content)
         .padding(9)
         .width(Length::Fill)

@@ -4,15 +4,15 @@ use iced::widget::{button, canvas, column, container, float, row, text, Row};
 use iced::{Alignment, Border, Element, Length, Theme, Vector};
 
 use crate::art;
-use crate::cards::{Style, Swatch, LETTER};
+use crate::cards::{self, Style, Swatch, LETTER};
 use crate::icons::{icon, Icon};
 
-/// How round a theme's buttons are. On a Mac the menu button sits in the
-/// window's rounded corner, so it has to be round enough to stay inside it.
+/// How round a theme's buttons are. On a Mac they match the cards, whatever
+/// the theme, except for Cyberpunk's square ones.
 pub fn radius(look: &Style) -> f32 {
     match (look.cyber, cfg!(target_os = "macos")) {
         (true, _) => 0.0,
-        (false, true) => 10.0,
+        (false, true) => cards::INNER_RADIUS,
         (false, false) => look.corner.min(6.0),
     }
 }
@@ -96,7 +96,10 @@ pub enum FanBar {
 /// Width of the bar at the end of a top or bottom strip, or of each of its two
 /// columns when there are four buttons.
 const BAR_WIDTH: f32 = 76.0;
-const MENU_HEIGHT: f32 = 26.0;
+/// Height of the menu button on a side strip. A Mac's is tall enough to take the
+/// whole corner; a shorter one would be drawn rounder than the window.
+pub const MENU_HEIGHT: f32 =
+    if cfg!(target_os = "macos") { 2.0 * cards::INNER_RADIUS } else { 26.0 };
 /// Longest Mode name shown whole on the strip.
 const NAME: usize = 12;
 
@@ -265,11 +268,25 @@ pub struct Tile<'a, M> {
     pub message: M,
 }
 
+/// The corner of a tile's preview.
+pub fn tile_corner(style: &Style) -> f32 {
+    if style.cyber {
+        0.0
+    } else if cfg!(target_os = "macos") {
+        cards::INNER_RADIUS - 5.0
+    } else {
+        style.corner.min(8.0)
+    }
+}
+
 pub fn tile<'a, M: Clone + 'a>(one: Tile<'a, M>, (width, height): (f32, f32)) -> Element<'a, M> {
     let style = one.style;
     let (chosen, background) = (one.chosen, style.background);
     let (ring, quiet, hover) = (style.arc_to, style.border, style.dim);
-    let radius = if style.cyber { 0.0 } else { style.corner.min(8.0) };
+    let radius = if cfg!(target_os = "macos") { radius(style) } else { tile_corner(style) };
+    // The picture behind is square, so it needs room to stay inside a rounder
+    // ring.
+    let inset = if cfg!(target_os = "macos") { 5.0 } else { 3.0 };
     let card = canvas(Swatch { style, name: one.name, unset: one.unset })
         .width(Length::Fill)
         .height(Length::Fill);
@@ -278,7 +295,7 @@ pub fn tile<'a, M: Clone + 'a>(one: Tile<'a, M>, (width, height): (f32, f32)) ->
     button(picture)
         .width(width)
         .height(height)
-        .padding(3)
+        .padding(inset)
         .on_press(one.message)
         .style(move |_theme, status| {
             let lit = matches!(status, button::Status::Hovered | button::Status::Pressed);
