@@ -43,7 +43,7 @@ For the Mac (Apple chips), Windows (10 and 11, Intel/AMD and ARM) and Linux (KDE
 - **Music controls:** title, artist, cover art and previous, play/pause, next.
 - **22 themes:** ten with artwork behind the cards, six light and dark ones to sit beside your code editor, plus one made from your wallpaper's colours.
 - **Any edge, five sizes:** left, right, top or bottom, or floating as a normal window.
-- **Out of your way:** hide and show it with a key, start it when you log in, and keep other windows from sliding underneath.
+- **Out of your way:** hide and show it with a key, start it when you log in, and keep other windows from sliding underneath. On Windows it also steps aside for full-screen games and videos.
 - **Fan control (Linux):** switch between the Modes you have saved in CoolerControl, and boost the fans by hand or automatically when things get hot. The Mac and Windows show fan speeds but never change them.
 
 <p align="center">
@@ -93,7 +93,7 @@ For the Mac (Apple chips), Windows (10 and 11, Intel/AMD and ARM) and Linux (KDE
 <p align="center">
   <img src="docs/media/settings.gif" width="360" alt="Start at log in being switched on and the show and hide key being changed">
   <img src="docs/media/wallpaper.gif" width="480" alt="Colours being picked from a wallpaper and the strip taking them on">
-  <br><sub>Start at log in and choose your own key, or pick colours off your wallpaper with your system's colour picker (not shown).</sub>
+  <br><sub>Start at log in and choose your own key, or pick colours off your wallpaper with a click (the picker is not shown).</sub>
 </p>
 
 ## Themes
@@ -138,7 +138,7 @@ Windows does not tell ordinary programs how hot the processor is or how fast the
 
 To add them, run [LibreHardwareMonitor](https://github.com/LibreHardwareMonitor/LibreHardwareMonitor/releases), a free program that can read them:
 
-1. Unzip it and run `LibreHardwareMonitor.exe`. It asks for administrator rights. If it offers to install the **PawnIO** driver, say yes: that is what reads the processor.
+1. Unzip it and run `LibreHardwareMonitor.exe`. It asks for administrator rights. It then asks whether to install the **PawnIO** driver: click **OK**, as that is what reads the processor.
 2. Choose **Options > Remote Web Server > Run**.
 3. Under **Options**, tick **Run On Windows Startup**, **Start Minimized** and **Minimize To Tray**, so it is always there.
 
@@ -275,7 +275,7 @@ To set the shortcut yourself, add a command in **System Settings > Keyboard > Sh
 ### Not asked for
 
 - **No administrator or root access** to run EdgeMon on any system.
-- **No Screen Recording** permission: the wallpaper colour picker is the system's own, and EdgeMon gets only the colour you click.
+- **No Screen Recording** permission: on the Mac and Linux the wallpaper colour picker is the system's own, and EdgeMon gets only the colour you click. Windows has no picker to borrow, so there EdgeMon reads the one point you click.
 - **No Input Monitoring** for the Mac key.
 
 ## Privacy
