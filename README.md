@@ -19,11 +19,17 @@ For the Mac (Apple chips), Windows (10 and 11, Intel/AMD and ARM) and Linux (KDE
 | Hidden | **0.00 %** | 21 MB |
 | Showing two live graphs, CPU and GPU | **0.19 %** | 22 MB |
 
+| On Windows (GitHub's 4-core virtual test machines, x64 and ARM) | Processor | Memory |
+|---|---|---|
+| Hidden | **0.00 %** | 25 MB |
+| Showing dials | **under 0.3 %** | 33 MB |
+| Showing three live graphs | **about 1 %** | 33 MB |
+
 - **A native app,** written in Rust. No browser engine or web view inside, and a download of a few megabytes.
 - **Does little on purpose:** it reads the sensors once a second, redraws only for what moves, and stops drawing when hidden.
 - **Graphs are the main cost on a Mac.** With dials only, it hardly registers.
 
-<sub>60-second averages, as a share of the whole processor, counting the music helper. The busiest-programs card adds about 0.1 %, and an open Themes page with a moving graph can reach about 1.5 %. The busiest-programs and Themes figures are from the Mac. Windows has not been measured on a real PC.</sub>
+<sub>60-second averages, as a share of the whole processor, counting the music helper. The busiest-programs card adds about 0.1 %, and an open Themes page with a moving graph can reach about 1.5 %. The busiest-programs and Themes figures are from the Mac. Windows has only been measured on virtual machines, which have no graphics card.</sub>
 
 <p align="center">
   <img src="docs/media/hero.png" width="340" alt="EdgeMon on the right edge of a screen, with its Cards menu open">

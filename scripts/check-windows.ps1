@@ -215,13 +215,17 @@ Start-Sleep -Seconds 3
 $size = Screen-Size
 $scales = [Win]::Scales()
 Write-Host "Screen $($size -join 'x'), usable $((Area) -join ','), scale steps $($scales -join ' ')"
-# A new Windows 11 machine may still be showing its first-run questions over the
-# whole screen; close them so there is a desktop to test on.
-foreach ($name in "WWAHost", "CloudExperienceHostBroker", "UserOOBEBroker", "msoobe") {
-    Get-Process -Name $name -ErrorAction SilentlyContinue | ForEach-Object {
-        Write-Host "Closing $($_.ProcessName)"; Stop-Process -Id $_.Id -Force -ErrorAction SilentlyContinue
+# A new Windows 11 machine may show its first-run questions over the whole
+# screen, also again after the shell restarts; close them so there is a desktop
+# to test on.
+function Close-Setup {
+    foreach ($name in "WWAHost", "CloudExperienceHostBroker", "UserOOBEBroker", "msoobe") {
+        Get-Process -Name $name -ErrorAction SilentlyContinue | ForEach-Object {
+            Write-Host "Closing $($_.ProcessName)"; Stop-Process -Id $_.Id -Force -ErrorAction SilentlyContinue
+        }
     }
 }
+Close-Setup
 # Close anything the machine opened by itself.
 (New-Object -ComObject Shell.Application).MinimizeAll()
 Start-Sleep -Seconds 2
@@ -530,6 +534,8 @@ Check ((Area)[2] -eq ($free[2] - 96)) "room is held"
 Get-Process explorer -ErrorAction SilentlyContinue | Stop-Process -Force
 Start-Sleep -Seconds 5
 if (-not (Get-Process explorer -ErrorAction SilentlyContinue)) { Start-Process explorer.exe }
+Start-Sleep -Seconds 5
+Close-Setup
 Check (Wait-Until { (Area)[2] -eq ($free[2] - 96) } 30) "room is held again after it restarts (usable $((Area) -join ','))"
 Start-Sleep -Seconds 2
 Check-Docked "right" 96 $free "still docked"

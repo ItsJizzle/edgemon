@@ -31,10 +31,19 @@ Set-Content (Join-Path $folder "LibreHardwareMonitor.config") @'
 </configuration>
 '@
 $lhm = Start-Process (Join-Path $folder "LibreHardwareMonitor.exe") -PassThru -WorkingDirectory $folder
+# Its first question is whether to install a driver for reading the processor.
+# The test says no: there is nothing here for it to read.
+Add-Type -AssemblyName System.Windows.Forms
+$shell = New-Object -ComObject WScript.Shell
 $data = $null
-foreach ($i in 1..60) {
+foreach ($i in 1..30) {
     try { $data = (Invoke-WebRequest "http://127.0.0.1:8085/data.json" -TimeoutSec 3).Content; break }
     catch { Start-Sleep -Seconds 1 }
+    $lhm.Refresh()
+    if ($i % 4 -eq 0 -and $shell.AppActivate($lhm.Id)) {
+        Start-Sleep -Milliseconds 500
+        [Windows.Forms.SendKeys]::SendWait("{ESC}")
+    }
 }
 # What it is showing, which for a first start may be a question.
 function Shot($name) {
