@@ -60,6 +60,9 @@ public class Win {
         }, IntPtr.Zero);
         return found;
     }
+    public static int ForegroundProcess() {
+        uint owner; GetWindowThreadProcessId(GetForegroundWindow(), out owner); return (int)owner;
+    }
     public static RECT WorkArea() { var r = new RECT(); SystemParametersInfo(0x30, 0, ref r, 0); return r; }
     public static void Down() { mouse_event(2, 0, 0, 0, UIntPtr.Zero); }
     public static void Up() { mouse_event(4, 0, 0, 0, UIntPtr.Zero); }
@@ -178,16 +181,12 @@ function Hotkey([byte[]]$keys) {
 }
 # A new Windows 11 machine opens its Start menu when it feels like it, over
 # whatever is being tried.
+function Front { (Get-Process -Id ([Win]::ForegroundProcess()) -ErrorAction SilentlyContinue).ProcessName }
 function Close-Start {
-    $owner = 0
-    foreach ($name in "StartMenuExperienceHost", "SearchHost") {
-        foreach ($p in @(Get-Process -Name $name -ErrorAction SilentlyContinue)) {
-            $front = [Win]::GetForegroundWindow()
-            if (@([Win]::Windows($p.Id) | Where-Object { $_.Handle -eq $front }).Count) {
-                Write-Host "  closing the Start menu"
-                Hotkey 0x1B
-            }
-        }
+    foreach ($try in 1..3) {
+        if ((Front) -notin "StartMenuExperienceHost", "SearchHost") { return }
+        Write-Host "  closing the Start menu"
+        Hotkey 0x1B
     }
 }
 # Is the strip where docking to this edge should put it, `thick` pixels wide?
@@ -312,6 +311,8 @@ Close-Start
 $full = Start-Window "EdgeMon-full" '$f.FormBorderStyle = "None"; $f.BackColor = "Black"; $f.StartPosition = "Manual"; $f.Bounds = [Windows.Forms.Screen]::PrimaryScreen.Bounds'
 Close-Start
 Click ([int]($size[0] / 3)) ([int]($size[1] / 2))
+Close-Start
+Write-Host "  in front: $(Front)"
 Check (Wait-Until { (Shown).Count -eq 0 } 8) "the strip stands aside"
 Shot "03-full-screen"
 Stop-Process -Id $full.Id -Force
@@ -549,7 +550,8 @@ Check (((Area) -join ",") -eq ($free -join ",")) "quitting gives the room back"
 
 Section "Started from the desktop, and without administrator rights"
 Remove-Item (Join-Path $env:APPDATA "edgemon\log.txt") -ErrorAction SilentlyContinue
-(New-Object -ComObject Shell.Application).ShellExecute($Exe)
+# As a double click does: Explorer starts it, with no console behind it.
+Start-Process explorer.exe -ArgumentList "`"$Exe`""
 $name = [IO.Path]::GetFileNameWithoutExtension($Exe)
 Check (Wait-Until { @(Get-Process -Name $name -ErrorAction SilentlyContinue).Count -eq 1 } 15) "it starts"
 $script:App = Get-Process -Name $name
@@ -557,7 +559,7 @@ Check (Wait-Until { (Shown).Count -eq 1 } 15) "and shows the strip"
 Start-Sleep -Seconds 2
 $log = Get-Content (Join-Path $env:APPDATA "edgemon\log.txt") -Raw -ErrorAction SilentlyContinue
 Write-Host $log
-Check ($log -match "hotkey") "and writes its log beside the settings"
+Check ([bool]("$log" -match "hotkey")) "and writes its log beside the settings"
 Copy-Item (Join-Path $env:APPDATA "edgemon\log.txt") $Out -ErrorAction SilentlyContinue
 Stop-App
 $public = "C:\Users\Public\edgemon-check"
