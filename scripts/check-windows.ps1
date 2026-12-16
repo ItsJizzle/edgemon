@@ -373,8 +373,37 @@ foreach ($page in "cards", "themes", "position", "settings") {
         Check (Wait-Until { -not (Get-ItemProperty $run -ErrorAction SilentlyContinue).EdgeMon } 5) "switching it off removes it"
         Shot "08-startup-off"
     }
-    Tell --page $page
-    Check (Wait-Until { (Shown).Count -eq 1 } 8) "and closes"
+    if ($page -eq "settings" -and $panel) {
+        # Choosing another key: press Change, then the new keys.
+        Close-Start
+        Click ($panel.X + 160) ($panel.Y + 122)
+        Start-Sleep -Seconds 1
+        Shot "08-waiting-for-keys"
+        Hotkey 0x11, 0x10, 0x4B
+        $key = Setting "hotkey"
+        Check ($key -match "KeyK") "a new show and hide key is taken from the keyboard ($key)"
+        Shot "08-new-key"
+        Hotkey 0x11, 0x10, 0x4B
+        Check (Wait-Until { (Shown).Count -eq 0 } 8) "Ctrl+Shift+K now hides the strip"
+        Start-Sleep -Seconds 1
+        Hotkey 0x11, 0x10, 0x4B
+        Check (Wait-Until { (Shown).Count -eq 1 } 8) "and shows it"
+        Start-Sleep -Seconds 2
+        # Back to the usual key, then leave the page with Escape.
+        Tell --page settings
+        Start-Sleep -Seconds 2
+        $panel = Shown | Where-Object { $_.W -gt 200 } | Select-Object -First 1
+        Close-Start
+        Shot "08-new-key-page"
+        Click ($panel.X + 160) ($panel.Y + 157)
+        Start-Sleep -Seconds 1
+        Check (-not (Setting "hotkey")) "the usual key can be had back"
+        Hotkey 0x1B
+        Check (Wait-Until { (Shown).Count -eq 1 } 8) "Escape closes the menu"
+    } else {
+        Tell --page $page
+        Check (Wait-Until { (Shown).Count -eq 1 } 8) "and closes"
+    }
 }
 Tell --menu
 Start-Sleep -Seconds 1

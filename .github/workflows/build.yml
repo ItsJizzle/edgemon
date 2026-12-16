@@ -83,6 +83,10 @@ jobs:
       - name: Try it on this desktop
         timeout-minutes: 20
         run: ./scripts/check-windows.ps1 -Exe dist/EdgeMon-windows-${{ matrix.arch }}.exe -Player target/release/examples/pretend_player.exe -Out shots
+      - name: Read from LibreHardwareMonitor
+        if: success() || failure()
+        timeout-minutes: 5
+        run: ./scripts/check-windows-lhm.ps1 -Exe dist/EdgeMon-windows-${{ matrix.arch }}.exe -Out shots
       - uses: actions/upload-artifact@v7
         if: always()
         with:
