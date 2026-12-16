@@ -36,7 +36,26 @@ foreach ($i in 1..60) {
     try { $data = (Invoke-WebRequest "http://127.0.0.1:8085/data.json" -TimeoutSec 3).Content; break }
     catch { Start-Sleep -Seconds 1 }
 }
-if (-not $data) { Write-Host "LibreHardwareMonitor's web server did not answer."; exit 1 }
+# What it is showing, which for a first start may be a question.
+function Shot($name) {
+    Add-Type -AssemblyName System.Drawing; Add-Type -AssemblyName System.Windows.Forms
+    $area = [Windows.Forms.Screen]::PrimaryScreen.Bounds
+    $picture = New-Object System.Drawing.Bitmap $area.Width, $area.Height
+    $drawing = [System.Drawing.Graphics]::FromImage($picture)
+    $drawing.CopyFromScreen(0, 0, 0, 0, $picture.Size)
+    $picture.Save((Join-Path (Resolve-Path $Out).Path "$name.png"))
+    $drawing.Dispose(); $picture.Dispose()
+}
+Start-Sleep -Seconds 2
+Shot "18-lhm"
+if (-not $data) {
+    Write-Host "LibreHardwareMonitor's web server did not answer."
+    $lhm.Refresh()
+    Write-Host "running $(-not $lhm.HasExited), window '$($lhm.MainWindowTitle)'"
+    Get-Content (Join-Path $folder "LibreHardwareMonitor.config") -ErrorAction SilentlyContinue | Write-Host
+    netsh http show servicestate view=requestq | Select-String "8085" | Write-Host
+    exit 1
+}
 Set-Content (Join-Path $Out "lhm-data.json") $data
 $types = [regex]::Matches($data, '"Type"\s*:\s*"(\w+)"') | ForEach-Object { $_.Groups[1].Value } | Group-Object
 Write-Host "It answers with $($data.Length) characters. Sensors: $(($types | ForEach-Object { "$($_.Name) $($_.Count)" }) -join ', ')"
