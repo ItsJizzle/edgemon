@@ -1,6 +1,6 @@
 //! What a music or video player says it is playing. Linux reads this over MPRIS
-//! (`mpris.rs`) and macOS through MediaRemote (`mac_media.rs`); Windows gets its
-//! own reader later.
+//! (`mpris.rs`), macOS through MediaRemote (`mac_media.rs`) and Windows from its
+//! media controls (`win_media.rs`).
 
 use std::sync::Arc;
 

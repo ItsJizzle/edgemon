@@ -106,7 +106,8 @@ impl From<Action> for Message {
             Action::Startup(on) => Self::Startup(on),
             Action::Shortcut(key) => Self::Shortcut(key),
             Action::FanMode(uid) => Self::FanMode(uid),
-            Action::Redraw => Self::Redraw,
+            // Only offered on Windows.
+            Action::Report | Action::Redraw => Self::Redraw,
             Action::Command(command) => Self::Command(command),
             Action::Media(control) => Self::Media(control),
             Action::MoveCard(card, onto) => Self::MoveCard(card, onto),

@@ -65,13 +65,16 @@ fn color(Rgb(r, g, b): Rgb) -> Color {
 impl Style {
     /// Call once per theme: a font name is kept for the life of the program.
     pub fn new(theme: &ThemeFile) -> Self {
-        // The themes name free fonts that Linux has and a Mac does not; Menlo is
-        // the fixed-width font every Mac has.
+        // The themes name free fonts that Linux has and others do not; Menlo is
+        // the fixed-width font every Mac has, and Consolas every Windows.
         let linux_only = ["Fira Code", "Hack", "Noto Sans Mono"].contains(&theme.font.as_str());
         let font = if theme.font.is_empty() {
-            Font::DEFAULT
+            // The drawing library's own default is not a font Windows has.
+            if cfg!(windows) { Font::with_name("Segoe UI") } else { Font::DEFAULT }
         } else if cfg!(target_os = "macos") && linux_only {
             Font::with_name("Menlo")
+        } else if cfg!(windows) && linux_only {
+            Font::with_name("Consolas")
         } else {
             Font::with_name(theme.font.clone().leak())
         };

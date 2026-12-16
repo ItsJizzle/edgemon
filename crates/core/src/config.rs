@@ -259,11 +259,18 @@ impl Default for Config {
 }
 
 impl Config {
-    /// `~/.config/edgemon/<variant>.json`
+    /// `~/.config/edgemon/<variant>.json`, or `%APPDATA%\edgemon` on Windows.
     pub fn path(variant: &str) -> Option<PathBuf> {
         let base = std::env::var_os("XDG_CONFIG_HOME")
             .map(PathBuf::from)
-            .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".config")))?;
+            .or_else(|| {
+                // `HOME` may be set on Windows too, by tools such as Git.
+                if cfg!(windows) {
+                    std::env::var_os("APPDATA").map(PathBuf::from)
+                } else {
+                    std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".config"))
+                }
+            })?;
         Some(base.join("edgemon").join(format!("{variant}.json")))
     }
 

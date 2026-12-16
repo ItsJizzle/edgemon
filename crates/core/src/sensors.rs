@@ -1,5 +1,5 @@
 //! Live readings. A sensor this machine does not have is `None`, and the strip
-//! leaves it out. `linux.rs` and `mac.rs` do the reading; Windows gets its own later.
+//! leaves it out. `linux.rs`, `mac.rs` and `win/` do the reading.
 
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct Processor {
@@ -179,6 +179,12 @@ pub fn source(mock: bool) -> Box<dyn Sensors> {
     #[cfg(target_os = "macos")]
     if !mock {
         let mut real = crate::mac::Mac::new();
+        real.read(true);
+        return Box::new(real);
+    }
+    #[cfg(windows)]
+    if !mock {
+        let mut real = crate::win::Win::new();
         real.read(true);
         return Box::new(real);
     }

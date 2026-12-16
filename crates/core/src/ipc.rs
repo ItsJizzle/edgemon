@@ -1,5 +1,6 @@
 //! A second launch such as `--toggle` talks to the running copy over a local socket.
 
+#[cfg(unix)]
 use crate::command::Command;
 
 #[cfg(unix)]
@@ -50,15 +51,10 @@ mod unix {
 #[cfg(unix)]
 pub use unix::{send, serve};
 
-#[cfg(not(unix))]
-pub fn send(_variant: &str, _command: Command) -> bool {
-    false
-}
+/// Windows uses a named pipe, one for each user's desktop session.
+#[cfg(windows)]
+#[path = "ipc_win.rs"]
+mod windows;
 
-#[cfg(not(unix))]
-pub fn serve<F>(_variant: &str, _on_command: F) -> std::io::Result<()>
-where
-    F: Fn(Command) + Send + 'static,
-{
-    Err(std::io::Error::other("not built for this system yet"))
-}
+#[cfg(windows)]
+pub use windows::{send, serve};

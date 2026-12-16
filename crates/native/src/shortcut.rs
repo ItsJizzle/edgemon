@@ -1,5 +1,5 @@
-//! The Mac's show and hide key: putting it in place, and reading a new one off
-//! the keyboard. Linux leaves all of this to the desktop.
+//! The show and hide key on macOS and Windows: putting it in place, and
+//! reading a new one off the keyboard. Linux leaves all of this to the desktop.
 
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Arc;
@@ -8,7 +8,7 @@ use global_hotkey::hotkey::{Code, HotKey, Modifiers};
 use global_hotkey::{GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState};
 use iced::keyboard::{self, key};
 
-/// Control + Option + E.
+/// Control + Option + E on a Mac, Ctrl + Alt + E on Windows.
 pub fn usual() -> HotKey {
     HotKey::new(Some(Modifiers::CONTROL | Modifiers::ALT), Code::KeyE)
 }
@@ -18,13 +18,20 @@ pub fn saved(text: Option<&str>) -> HotKey {
     text.and_then(|text| text.parse().ok()).unwrap_or_else(usual)
 }
 
-/// The key as a Mac user would say it.
+/// What this system calls the modifier keys.
+const NAMES: [&str; 4] = if cfg!(windows) {
+    ["Ctrl", "Alt", "Shift", "Win"]
+} else {
+    ["Control", "Option", "Shift", "Command"]
+};
+
+/// The key as its user would say it.
 pub fn words(key: HotKey) -> String {
     let mut words: Vec<String> = [
-        (Modifiers::CONTROL, "Control"),
-        (Modifiers::ALT, "Option"),
-        (Modifiers::SHIFT, "Shift"),
-        (Modifiers::META, "Command"),
+        (Modifiers::CONTROL, NAMES[0]),
+        (Modifiers::ALT, NAMES[1]),
+        (Modifiers::SHIFT, NAMES[2]),
+        (Modifiers::META, NAMES[3]),
     ]
     .into_iter()
     .filter(|(held, _)| key.mods.contains(*held))
@@ -62,7 +69,11 @@ pub fn read(physical: key::Physical, held: keyboard::Modifiers) -> Press {
     let function = name.strip_prefix('F').is_some_and(|rest| rest.parse::<u8>().is_ok());
     // A letter on its own, or with Shift, would be taken from all typing.
     if !(held.control() || held.alt() || held.logo() || function) {
-        return Press::Refused("Hold Control, Option or Command as well.");
+        return Press::Refused(if cfg!(windows) {
+            "Hold Ctrl, Alt or the Windows key as well."
+        } else {
+            "Hold Control, Option or Command as well."
+        });
     }
     let Ok(key) = name.parse::<HotKey>() else {
         return Press::Refused("That key can't be used. Try a letter, number or F key.");
@@ -107,7 +118,7 @@ impl Keys {
     /// Swap to this key. If it cannot be had, there is no key afterwards.
     pub fn set(&mut self, key: HotKey) -> Result<(), String> {
         self.clear();
-        let manager = self.manager.as_ref().ok_or("This Mac offers no shortcut keys.")?;
+        let manager = self.manager.as_ref().ok_or("This computer offers no shortcut keys.")?;
         manager.register(key).map_err(|error| {
             eprintln!("edgemon: hotkey unavailable: {error}");
             format!("{} is not free. Try another.", words(key))
@@ -142,9 +153,11 @@ mod tests {
         let Press::Keys(key) = press(Pressed::Digit4, held) else {
             panic!("not taken");
         };
-        assert_eq!(words(key), "Control + Shift + Command + 4");
+        let [control, _, shift, meta] = NAMES;
+        assert_eq!(words(key), format!("{control} + {shift} + {meta} + 4"));
         assert_eq!(saved(Some(&key.into_string())), key);
-        assert_eq!(words(saved(None)), "Control + Option + E");
+        let usually = if cfg!(windows) { "Ctrl + Alt + E" } else { "Control + Option + E" };
+        assert_eq!(words(saved(None)), usually);
         assert_eq!(saved(Some("nonsense")), usual());
         assert!(matches!(press(Pressed::F6, Held::empty()), Press::Keys(_)));
         assert!(matches!(press(Pressed::Space, Held::ALT), Press::Keys(_)));

@@ -1,19 +1,35 @@
 //! Starting EdgeMon when you log in: a small file the system reads. The file is
 //! the setting, so there is nothing else to keep in step with it.
 //!
-//! A Mac reads `~/Library/LaunchAgents`, a Linux desktop `~/.config/autostart`.
+//! A Mac reads `~/Library/LaunchAgents`, a Linux desktop `~/.config/autostart`,
+//! and Windows a value under its `Run` key (`autostart_win.rs`).
 
 use std::io;
 use std::path::{Path, PathBuf};
 
 use crate::install;
 
+#[cfg(windows)]
+#[path = "autostart_win.rs"]
+mod win;
+
 pub fn enabled(app_id: &str) -> bool {
+    #[cfg(windows)]
+    return win::enabled(app_id);
+    #[cfg(not(windows))]
     file(app_id).is_some_and(|file| file.exists())
 }
 
 /// Takes effect at the next log in; nothing is started or stopped now.
 pub fn set(app_id: &str, on: bool) -> io::Result<()> {
+    #[cfg(windows)]
+    return win::set(app_id, on);
+    #[cfg(not(windows))]
+    set_file(app_id, on)
+}
+
+#[cfg(not(windows))]
+fn set_file(app_id: &str, on: bool) -> io::Result<()> {
     let missing = || io::Error::new(io::ErrorKind::NotFound, "no home folder or program path");
     let file = file(app_id).ok_or_else(missing)?;
     if on {
@@ -37,9 +53,12 @@ pub fn refresh(app_id: &str) {
 
 fn packaged(program: &Path) -> bool {
     let path = program.to_string_lossy();
-    path.contains(".app/Contents/MacOS/") || path.ends_with(".AppImage")
+    // On Windows anything that is not a build in the source folder.
+    let download = path.ends_with(".exe") && !path.contains(r"\target\");
+    path.contains(".app/Contents/MacOS/") || path.ends_with(".AppImage") || download
 }
 
+#[cfg_attr(windows, allow(dead_code))]
 fn file(app_id: &str) -> Option<PathBuf> {
     let home = || std::env::var_os("HOME").map(PathBuf::from);
     if cfg!(target_os = "macos") {
@@ -53,6 +72,7 @@ fn file(app_id: &str) -> Option<PathBuf> {
     }
 }
 
+#[cfg_attr(windows, allow(dead_code))]
 fn entry(app_id: &str, program: &Path) -> String {
     if cfg!(target_os = "macos") {
         launch_agent(app_id, program)
@@ -94,6 +114,7 @@ fn launch_agent(app_id: &str, program: &Path) -> String {
     )
 }
 
+#[cfg_attr(windows, allow(dead_code))]
 fn write(file: &Path, contents: &str) -> io::Result<()> {
     if let Some(folder) = file.parent() {
         std::fs::create_dir_all(folder)?;
@@ -102,6 +123,7 @@ fn write(file: &Path, contents: &str) -> io::Result<()> {
 }
 
 /// Already gone counts as done.
+#[cfg_attr(windows, allow(dead_code))]
 fn remove(file: &Path) -> io::Result<()> {
     match std::fs::remove_file(file) {
         Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
@@ -122,6 +144,8 @@ mod tests {
         assert!(packaged(path));
         assert!(packaged(Path::new("/home/j/EdgeMon-x86_64.AppImage")));
         assert!(!packaged(Path::new("/home/j/edgemon/target/release/edgemon-native")));
+        assert!(packaged(Path::new(r"C:\Apps\EdgeMon\EdgeMon.exe")));
+        assert!(!packaged(Path::new(r"C:\edgemon\target\release\edgemon-native.exe")));
     }
 
     #[cfg(target_os = "macos")]

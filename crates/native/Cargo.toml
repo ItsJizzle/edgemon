@@ -1,6 +1,6 @@
 [package]
 name = "edgemon-native"
-version = "0.3.0"
+version = "0.4.0"
 edition = "2021"
 publish = false
 
@@ -40,3 +40,31 @@ core-foundation = "0.10"
 
 [target.'cfg(target_os = "macos")'.dev-dependencies]
 iced_test = "0.14"
+
+[target.'cfg(windows)'.dependencies]
+futures = "0.3"
+# Paints the theme artwork; iced already draws with it.
+tiny-skia = { version = "0.11", default-features = false, features = ["std", "simd"] }
+iced = { version = "0.14", default-features = false, features = ["tiny-skia", "advanced", "canvas", "image-without-codecs", "smol"] }
+global-hotkey = "0.11"
+raw-window-handle = "0.6"
+# Placing and dressing the window, which winit does not fully cover.
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Dwm",
+    "Win32_Graphics_Gdi",
+    "Win32_System_Com",
+    "Win32_System_Console",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Threading",
+    "Win32_UI_HiDpi",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+[target.'cfg(windows)'.dev-dependencies]
+iced_test = "0.14"
+
+[target.'cfg(windows)'.build-dependencies]
+winresource = "0.1"

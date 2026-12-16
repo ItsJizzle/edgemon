@@ -1,6 +1,6 @@
 [package]
 name = "edgemon-core"
-version = "0.3.0"
+version = "0.4.0"
 edition = "2021"
 publish = false
 
@@ -31,3 +31,33 @@ macmon = { version = "0.12", default-features = false }
 libc = "0.2"
 # The music helper sends cover art as text.
 base64 = "0.23"
+
+[target.'cfg(windows)'.dependencies]
+# The system's media controls and the list of graphics cards.
+windows = { version = "0.62", features = ["Media_Control", "Storage_Streams", "Win32_Graphics_Dxgi", "Win32_System_WinRT"] }
+# Sensors, the login setting and the channel a second launch talks over.
+windows-sys = { version = "0.61", features = [
+    "Wdk_Graphics_Direct3D",
+    "Wdk_System_SystemInformation",
+    "Win32_Foundation",
+    "Win32_NetworkManagement_IpHelper",
+    "Win32_NetworkManagement_Ndis",
+    "Win32_Networking_WinSock",
+    "Win32_Security",
+    "Win32_Storage_FileSystem",
+    "Win32_System_IO",
+    "Win32_System_Ioctl",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Performance",
+    "Win32_System_Pipes",
+    "Win32_System_Registry",
+    "Win32_System_RemoteDesktop",
+    "Win32_System_SystemInformation",
+    "Win32_System_Threading",
+] }
+# Asking LibreHardwareMonitor, on this computer only.
+ureq = { version = "3", default-features = false }
+
+# The pretend player in `examples/`.
+[target.'cfg(windows)'.dev-dependencies]
+windows = { version = "0.62", features = ["Foundation", "Media", "Media_Playback", "Storage_Streams"] }

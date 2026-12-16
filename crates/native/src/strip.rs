@@ -41,6 +41,9 @@ pub enum Action {
     /// Switch to the fan Mode with this uid.
     #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     FanMode(String),
+    /// Save a problem report to the desktop.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    Report,
     /// Nothing to change, only to draw again.
     Redraw,
 }

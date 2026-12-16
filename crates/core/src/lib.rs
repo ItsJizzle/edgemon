@@ -25,6 +25,10 @@ mod linux;
 mod mac;
 #[cfg(target_os = "macos")]
 pub mod mac_media;
+#[cfg(windows)]
+mod win;
+#[cfg(windows)]
+pub mod win_media;
 pub mod sensors;
 pub mod theme;
 
@@ -66,7 +70,8 @@ Options (with EdgeMon already running, these control it):
   --card-up NAME  move a card one place earlier
   --quit
   --mock          fake readings (only when starting)
-  --sensors       print the readings once and exit";
+  --sensors       print the readings once and exit
+  --report        Windows: save a problem report to the desktop";
 
 /// Read the command line. If EdgeMon is already running, pass the command to it
 /// and return `None` (the caller should just exit).
@@ -127,16 +132,40 @@ pub fn start(variant: &str) -> Option<Launch> {
     Some(Launch { controller, mock })
 }
 
+/// What a problem report says about this computer and its readings. Song
+/// titles are left out: they are nobody's business.
+#[cfg(windows)]
+pub fn system_report() -> String {
+    format!(
+        "{}\nGraphics: {:#?}\n{:#?}\nA music or video player found: {}\n",
+        win::version(),
+        win::graphics(),
+        win::Win::new().read_once(),
+        win_media::read_once().is_some(),
+    )
+}
+
 /// Two samples a second apart, so load and power have something to average.
 fn print_sensors() {
-    let mut source = sensors::source(false);
-    source.read(true);
-    std::thread::sleep(std::time::Duration::from_secs(1));
-    println!("{:#?}", source.read(true));
+    #[cfg(not(windows))]
+    {
+        let mut source = sensors::source(false);
+        source.read(true);
+        std::thread::sleep(std::time::Duration::from_secs(1));
+        println!("{:#?}", source.read(true));
+    }
+    #[cfg(windows)]
+    {
+        println!("Graphics: {:#?}", win::graphics());
+        // Waits for LibreHardwareMonitor, which answers on its own thread.
+        println!("{:#?}", win::Win::new().read_once());
+    }
     #[cfg(target_os = "linux")]
     println!("Playing: {:#?}", mpris::read_once());
     #[cfg(target_os = "macos")]
     println!("Playing: {:#?}", mac_media::read_once());
+    #[cfg(windows)]
+    println!("Playing: {:#?}", win_media::read_once());
 }
 
 /// Start listening for `--toggle` and friends, and for the global hotkey.

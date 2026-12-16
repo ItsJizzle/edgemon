@@ -137,7 +137,14 @@ pub fn view<'a>(scene: Scene<'a>) -> Element<'a, Action> {
         body = body.push(Space::new().height(0));
     }
 
-    let radius = if cfg!(target_os = "macos") { cards::WINDOW_RADIUS } else { 0.0 };
+    // The page's window has the corners its system gives windows.
+    let radius = if cfg!(target_os = "macos") {
+        cards::WINDOW_RADIUS
+    } else if cfg!(windows) {
+        8.0
+    } else {
+        0.0
+    };
     let (background, edge) = (look.background, look.border);
     let contents = container(body.push(list))
         .padding(PAD)
@@ -540,13 +547,23 @@ fn settings_page<'a>(scene: &Scene) -> Vec<Element<'a, Action>> {
     let wide = |label: &str, message| chip(look, label, false, Length::Fill, message);
     match shortcut.change {
         Change::Here { .. } if shortcut.listening => {
-            key = key.push(hint(look, "Hold Control, Option or Command and press a key. Esc cancels."));
+            let ask = if cfg!(windows) {
+                "Hold Ctrl, Alt or the Windows key and press a key. Esc cancels."
+            } else {
+                "Hold Control, Option or Command and press a key. Esc cancels."
+            };
+            key = key.push(hint(look, ask));
             key = key.push(wide("Cancel", Action::Shortcut(Key::Cancel)));
         }
         Change::Here { reset } => {
             key = key.push(wide("Change", Action::Shortcut(Key::Change)));
             if reset {
-                key = key.push(wide("Use Control + Option + E", Action::Shortcut(Key::Reset)));
+                let usual = if cfg!(windows) {
+                    "Use Ctrl + Alt + E"
+                } else {
+                    "Use Control + Option + E"
+                };
+                key = key.push(wide(usual, Action::Shortcut(Key::Reset)));
             }
         }
         Change::Desktop => {
@@ -576,6 +593,15 @@ fn settings_page<'a>(scene: &Scene) -> Vec<Element<'a, Action>> {
             let boost = switch(look, "Boost by itself when hot", config.fan_auto, toggle);
             page.push(plate(look, boost));
         }
+    }
+    if cfg!(windows) {
+        // Windows has no readings of its own for this on most computers.
+        if cfg!(target_arch = "x86_64") && scene.reading.cpu.temp_c.is_none() {
+            let why = "For CPU temperature, run LibreHardwareMonitor with its web server on.";
+            page.push(hint(look, why));
+        }
+        let report = "Save a problem report";
+        page.push(chip(look, report, false, Length::Fill, Action::Report));
     }
     page.push(chip(look, "Quit EdgeMon", false, Length::Fill, Action::Command(Command::Quit)));
     page.push(hint(look, concat!("EdgeMon ", env!("CARGO_PKG_VERSION"))));

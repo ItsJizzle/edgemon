@@ -20,19 +20,11 @@ use objc2_quartz_core::{kCACornerCurveContinuous, CAMediaTimingFunction};
 use raw_window_handle::RawWindowHandle;
 
 use crate::cards::WINDOW_RADIUS;
+use crate::desktop::{Place, Show};
 use crate::room::Rect;
 
-/// Where the window goes.
-#[derive(Debug, Clone)]
-pub struct Place {
-    pub edge: Edge,
-    pub thickness: u32,
-    pub docked: bool,
-    /// Screen name. `None` is the screen in use.
-    pub screen: Option<String>,
-    /// Size when floating.
-    pub floating: (u32, u32),
-}
+/// The usable part of a screen, which `room` keeps windows out of.
+pub type Usable = Rect;
 
 /// No Dock icon and no menu bar of its own, like other menu-bar style tools.
 pub fn hide_from_dock() {
@@ -169,17 +161,6 @@ fn beside(
     let x = x.min(right - width).max(left);
     let y = y.min(top - height).max(bottom);
     NSRect::new(NSPoint::new(x, y), NSSize::new(width, height))
-}
-
-/// How a page's window is put in place.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Show {
-    /// There but see-through, while it works out how tall it is.
-    Hidden,
-    /// Fading in, a little out from the strip.
-    Arriving,
-    /// Simply moved or resized.
-    Staying,
 }
 
 /// Show a menu page's window beside the strip. A docked strip's place is worked
@@ -410,7 +391,14 @@ mod tests {
     fn placed(edge: Edge, docked: bool) -> (f64, f64, f64, f64) {
         // A 1470 x 956 screen with the Dock below and the menu bar above.
         let area = NSRect::new(NSPoint::new(0.0, 60.0), NSSize::new(1470.0, 864.0));
-        let place = Place { edge, thickness: 96, docked, screen: None, floating: (96, 400) };
+        let place = Place {
+            edge,
+            thickness: 96,
+            docked,
+            screen: None,
+            floating: (96, 400),
+            reserve: false,
+        };
         let r = frame(area, &place);
         (r.origin.x, r.origin.y, r.size.width, r.size.height)
     }
@@ -428,7 +416,14 @@ mod tests {
     fn the_menu_opens_beside_the_strip_and_on_screen() {
         let area = NSRect::new(NSPoint::new(0.0, 60.0), NSSize::new(1470.0, 864.0));
         let menu = |edge, docked, height, end| {
-            let place = Place { edge, thickness: 96, docked, screen: None, floating: (96, 400) };
+            let place = Place {
+                edge,
+                thickness: 96,
+                docked,
+                screen: None,
+                floating: (96, 400),
+                reserve: false,
+            };
             let r = beside(frame(area, &place), area, edge, (320.0, height), end);
             (r.origin.x, r.origin.y, r.size.width, r.size.height)
         };

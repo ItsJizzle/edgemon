@@ -1,4 +1,5 @@
-//! The macOS window around the strip.
+//! The window around the strip on macOS and Windows, and the app behind it.
+//! What differs between the two is in `appkit.rs` and `win32.rs`.
 
 use std::cell::Cell;
 use std::sync::Mutex;
@@ -7,28 +8,62 @@ use std::time::{Duration, Instant};
 use edgemon_core::autostart;
 use edgemon_core::history::History;
 use edgemon_core::config::{Card, Dial};
-use edgemon_core::mac_media;
+#[cfg(target_os = "macos")]
+use edgemon_core::mac_media as remote;
+#[cfg(windows)]
+use edgemon_core::win_media as remote;
 use edgemon_core::media::{self, Control, Playing};
 use edgemon_core::sensors::{self, Reading, Sensors};
 use edgemon_core::theme::Rgb;
-use edgemon_core::{Command, Controller, Effect, Page};
+use edgemon_core::{Command, Controller, Edge, Effect, Page};
 use futures::channel::mpsc::{unbounded, UnboundedReceiver};
 use futures::channel::oneshot;
 use futures::{Stream, StreamExt};
 use iced::widget::{container, image, responsive};
 use iced::{keyboard, window, Color, Element, Length, Size, Subscription, Task};
 
-use crate::appkit::{self, Place, Show};
+#[cfg(target_os = "macos")]
+use crate::appkit as platform;
 use crate::art;
 use crate::cards::{self, Style};
 use crate::controls::FanBar;
 use crate::panel::{self, Change};
-use crate::room::{self, Rect, Room, Space};
+#[cfg(target_os = "macos")]
+use crate::room::{self, Room, Space};
 use crate::shortcut::{self, Keys, Press};
 use crate::strip::{self, Action, Key, Open, Scene};
+#[cfg(windows)]
+use crate::win32 as platform;
 
 const VARIANT: &str = "native";
 const APP_ID: &str = "app.edgemon.Native";
+/// Where the window goes.
+#[derive(Debug, Clone)]
+pub struct Place {
+    pub edge: Edge,
+    pub thickness: u32,
+    pub docked: bool,
+    /// Screen name. `None` is the screen in use.
+    pub screen: Option<String>,
+    /// Size when floating.
+    pub floating: (u32, u32),
+    /// Keep other windows out from under it. Windows does this itself when
+    /// asked; macOS needs `room`.
+    #[cfg_attr(target_os = "macos", allow(dead_code))]
+    pub reserve: bool,
+}
+
+/// How a page's window is put in place.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Show {
+    /// There but see-through, while it works out how tall it is.
+    Hidden,
+    /// Fading in, a little out from the strip.
+    Arriving,
+    /// Simply moved or resized.
+    Staying,
+}
+
 /// What is playing, on its way from the music thread.
 static PLAYING: Mutex<Option<UnboundedReceiver<Option<Playing>>>> = Mutex::new(None);
 
@@ -75,6 +110,8 @@ enum Message {
     Shortcut(Key),
     Pressed(window::Id, keyboard::key::Physical, keyboard::Modifiers),
     Unfocused(window::Id),
+    /// Save a problem report; only offered on Windows.
+    Report,
     Command(Command),
     Playing(Option<Playing>),
     Media(Control),
@@ -84,12 +121,48 @@ enum Message {
     Picked(bool, Option<Rgb>),
     /// The window is in place: the screens there are, and the usable part of
     /// the one it is on.
-    Placed((Vec<String>, Option<Rect>)),
+    Placed((Vec<String>, Option<platform::Usable>)),
     /// The new window has had time to draw: slide it on.
     Appear,
+    /// The strip has finished sliding on.
+    Arrived,
+    /// Whether the strip is out of the way of a full-screen program.
+    #[cfg_attr(target_os = "macos", allow(dead_code))]
+    Aside(bool),
     /// The strip has finished sliding off; the number says for which hide.
     Gone(u64),
     Closed(window::Id),
+}
+
+/// Settings a window needs beyond the usual ones on this system.
+fn window_settings(panel: bool) -> window::Settings {
+    #[cfg(windows)]
+    return window::Settings {
+        platform_specific: window::settings::PlatformSpecific {
+            skip_taskbar: true,
+            corner_preference: if panel {
+                window::settings::platform::CornerPreference::Round
+            } else {
+                window::settings::platform::CornerPreference::DoNotRound
+            },
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    #[cfg(target_os = "macos")]
+    {
+        let _ = panel;
+        window::Settings::default()
+    }
+}
+
+/// Give a window the keyboard.
+fn focus(id: window::Id) -> Task<Message> {
+    // The window library thinks a window it did not show cannot be focused.
+    #[cfg(windows)]
+    return window::run(id, |window| platform::focus(window)).discard();
+    #[cfg(target_os = "macos")]
+    window::gain_focus(id)
 }
 
 impl From<Action> for Message {
@@ -103,6 +176,7 @@ impl From<Action> for Message {
             Action::Shortcut(key) => Self::Shortcut(key),
             // No fan control here.
             Action::FanMode(_) => Self::Redraw,
+            Action::Report => Self::Report,
             Action::Redraw => Self::Redraw,
             Action::Command(command) => Self::Command(command),
             Action::Media(control) => Self::Media(control),
@@ -147,13 +221,18 @@ struct App {
     slides: u64,
     screens: Vec<String>,
     /// The usable part of the strip's screen, for keeping windows out.
-    usable: Option<Rect>,
+    #[cfg(target_os = "macos")]
+    usable: Option<platform::Usable>,
+    #[cfg(target_os = "macos")]
     room: Room,
     /// Whether macOS lets us move other apps' windows.
+    #[cfg(target_os = "macos")]
     trusted: bool,
+    /// Standing aside for a full-screen program.
+    aside: bool,
     styles: Vec<Style>,
     /// `None` with `--mock`, which has no real player behind it.
-    player: Option<mac_media::Remote>,
+    player: Option<remote::Remote>,
     playing: Option<Playing>,
     /// The playing picture, ready to draw.
     art: Option<(u64, image::Handle)>,
@@ -179,7 +258,7 @@ pub fn run() -> iced::Result {
         if let Ok(mut slot) = PLAYING.lock() {
             *slot = Some(receiver);
         }
-        mac_media::spawn(move |playing| {
+        remote::spawn(move |playing| {
             let _ = sender.unbounded_send(playing);
         })
     });
@@ -208,7 +287,7 @@ impl App {
     fn new(
         controller: Controller,
         mock: bool,
-        player: Option<mac_media::Remote>,
+        player: Option<remote::Remote>,
         mut keys: Keys,
     ) -> (Self, Task<Message>) {
         let problem = keys.set(shortcut::saved(controller.config.hotkey.as_deref())).err();
@@ -237,9 +316,13 @@ impl App {
             placed: false,
             slides: 0,
             screens: Vec::new(),
+            #[cfg(target_os = "macos")]
             usable: None,
+            #[cfg(target_os = "macos")]
             room: Room::new(),
+            #[cfg(target_os = "macos")]
             trusted: room::trusted(),
+            aside: false,
             styles: Vec::new(),
             player,
             playing: None,
@@ -300,6 +383,7 @@ impl App {
             docked: config.pinned,
             screen: config.monitor.clone(),
             floating,
+            reserve: config.reserve,
         }
     }
 
@@ -309,6 +393,7 @@ impl App {
         let floating = place.floating;
         self.unseen = sliding;
         self.placed = false;
+        self.aside = false;
         let config = &self.controller.config;
         // Floating is an ordinary window with a title bar to drag it by.
         let (id, opened) = window::open(window::Settings {
@@ -316,30 +401,31 @@ impl App {
             decorations: !config.pinned,
             resizable: false,
             level: if config.pinned { window::Level::AlwaysOnTop } else { window::Level::Normal },
-            // `appkit::place` shows it, once it is where it belongs.
+            // `platform::place` shows it, once it is where it belongs.
             visible: false,
-            ..Default::default()
+            ..window_settings(false)
         });
         self.window = Some(id);
         opened.then(move |id| {
             let place = place.clone();
             window::run(id, move |window| {
-                appkit::hide_from_dock();
-                appkit::place(window, &place, sliding)
+                platform::hide_from_dock();
+                platform::place(window, &place, sliding)
             })
             .map(Message::Placed)
         })
     }
 
-    /// Show the colour loupe; the answer comes back as `Message::Picked`.
+    /// Show the colour picker; the answer comes back as `Message::Picked`.
     fn pick(&self, second: bool) -> Task<Message> {
         let Some(id) = self.window else {
             return Task::none();
         };
-        // `window::run` puts us on the main thread, where AppKit has to be.
+        // `window::run` puts us on the main thread, where the Mac's picker has
+        // to be.
         window::run(id, |_| {
             let (sender, receiver) = oneshot::channel();
-            appkit::pick_colour(move |colour| {
+            platform::pick_colour(move |colour| {
                 let _ = sender.send(colour);
             });
             receiver
@@ -361,7 +447,7 @@ impl App {
         window::run(id, move |window| {
             let (sender, receiver) = oneshot::channel();
             let sender = Cell::new(Some(sender));
-            appkit::slide(window, &place, coming, move || {
+            platform::slide(window, &place, coming, move || {
                 if let Some(sender) = sender.take() {
                     let _ = sender.send(());
                 }
@@ -371,7 +457,7 @@ impl App {
         .then(move |receiver| {
             Task::perform(receiver, move |_| {
                 if coming {
-                    Message::Frame
+                    Message::Arrived
                 } else {
                     Message::Gone(number)
                 }
@@ -380,10 +466,30 @@ impl App {
     }
 
     fn close(&mut self) -> Task<Message> {
-        match self.window.take() {
-            Some(id) => window::close(id),
-            None => Task::none(),
+        let Some(id) = self.window.take() else {
+            return Task::none();
+        };
+        // Windows holds the strip's room until it is told otherwise.
+        #[cfg(windows)]
+        return window::run(id, |window| platform::release(window))
+            .discard()
+            .chain(window::close(id));
+        #[cfg(target_os = "macos")]
+        window::close(id)
+    }
+
+    /// Windows only: keep the docked strip where it belongs as screens, the
+    /// taskbar and full-screen programs come and go.
+    fn upkeep(&self) -> Task<Message> {
+        #[cfg(windows)]
+        if let Some(id) = self.window {
+            if self.placed && self.controller.visible {
+                let place = self.place();
+                return window::run(id, move |window| platform::upkeep(window, &place))
+                    .map(Message::Aside);
+            }
         }
+        Task::none()
     }
 
     /// Open the menu's current page in its own window. It stays see-through
@@ -397,9 +503,9 @@ impl App {
             decorations: false,
             resizable: false,
             level: window::Level::AlwaysOnTop,
-            // `appkit::place_panel` shows it, once it is where it belongs.
+            // `platform::place_panel` shows it, once it is where it belongs.
             visible: false,
-            ..Default::default()
+            ..window_settings(true)
         });
         self.panel = Some(id);
         self.problem = None;
@@ -416,10 +522,10 @@ impl App {
         let place = self.place();
         let size = (f64::from(panel::WIDTH), f64::from(self.height));
         let end = f64::from(strip::button_end(self.page, FanBar::None, place.edge.is_vertical()));
-        window::run(strip, |window| appkit::frame_of(window)).then(move |strip| {
+        window::run(strip, |window| platform::frame_of(window)).then(move |strip| {
             let place = place.clone();
             window::run(panel, move |window| {
-                appkit::place_panel(window, &place, strip, size, end, show)
+                platform::place_panel(window, &place, strip, size, end, show)
             })
             .discard()
         })
@@ -432,7 +538,7 @@ impl App {
         };
         self.waiting = None;
         self.page_opened = Instant::now();
-        self.beside_strip(Show::Arriving).chain(window::gain_focus(id))
+        self.beside_strip(Show::Arriving).chain(focus(id))
     }
 
     fn close_panel(&mut self) -> Task<Message> {
@@ -504,6 +610,7 @@ impl App {
     }
 
     /// Keep other windows out from under a docked strip that is showing, if asked.
+    #[cfg(target_os = "macos")]
     fn keep_room(&mut self) {
         let config = &self.controller.config;
         let wanted = config.reserve && config.pinned && self.controller.visible;
@@ -530,6 +637,7 @@ impl App {
             self.repaint = !self.repaint;
         }
         let task = self.act(message);
+        #[cfg(target_os = "macos")]
         self.keep_room();
         task
     }
@@ -537,8 +645,12 @@ impl App {
     fn act(&mut self, message: Message) -> Task<Message> {
         match message {
             Message::Tick => {
-                self.trusted = room::trusted();
+                #[cfg(target_os = "macos")]
+                {
+                    self.trusted = room::trusted();
+                }
                 self.refresh();
+                return self.upkeep();
             }
             Message::ToggleMenu => return self.toggle_menu(),
             Message::Page(page) => return self.show_page(page),
@@ -572,7 +684,7 @@ impl App {
                 self.keys.clear();
                 self.listening = true;
                 self.problem = None;
-                return self.panel.map_or_else(Task::none, window::gain_focus);
+                return self.panel.map_or_else(Task::none, focus);
             }
             Message::Shortcut(Key::Cancel) => self.stop_listening(),
             Message::Shortcut(Key::Reset) => self.take_keys(shortcut::usual()),
@@ -590,9 +702,12 @@ impl App {
             }
             Message::Unfocused(id) if self.panel == Some(id) => self.stop_listening(),
             Message::Pressed(..) | Message::Unfocused(_) | Message::Redraw => {}
-            Message::Placed((screens, usable)) => {
+            Message::Placed((screens, _usable)) => {
                 self.screens = screens;
-                self.usable = usable;
+                #[cfg(target_os = "macos")]
+                {
+                    self.usable = _usable;
+                }
                 self.placed = true;
                 // A new edge or size: the open page follows the strip.
                 let show = if self.waiting.is_some() { Show::Hidden } else { Show::Staying };
@@ -603,12 +718,23 @@ impl App {
                 return self.slide(true);
             }
             Message::Appear => {}
+            Message::Arrived => return self.upkeep(),
+            Message::Aside(aside) => self.aside = aside,
             // Unless it has been asked back since.
             Message::Gone(number) if number == self.slides && !self.controller.visible => {
                 return self.close();
             }
             Message::Gone(_) => {}
             Message::Playing(playing) => self.show_playing(playing),
+            // Written by a second copy of ourselves, as reading everything
+            // takes a few seconds.
+            Message::Report => {
+                let report = std::env::current_exe()
+                    .and_then(|exe| std::process::Command::new(exe).arg("--report").spawn());
+                if let Err(error) = report {
+                    eprintln!("edgemon: could not start the problem report: {error}");
+                }
+            }
             Message::Media(control) => match &self.player {
                 Some(player) => player.control(control),
                 // With made-up music, only play and pause do anything.
@@ -643,17 +769,21 @@ impl App {
             Message::Command(Command::Dial(card)) => {
                 strip::step_dial(&mut self.controller, card, &self.reading);
             }
-            // No fan control here: a MacBook Air has no fans.
+            // No fan control here: fans are only watched.
             Message::Command(Command::Boost | Command::FanAuto) => {}
             Message::Command(command) => {
                 let effect = self.controller.apply(command, &self.screens);
                 if command == Command::ToggleReserve {
-                    self.trusted = room::trusted();
-                    if self.controller.config.reserve && !self.trusted {
-                        room::ask();
+                    #[cfg(target_os = "macos")]
+                    {
+                        self.trusted = room::trusted();
+                        if self.controller.config.reserve && !self.trusted {
+                            room::ask();
+                        }
                     }
-                    // Nothing about our own window changes.
-                    return Task::none();
+                    // On the Mac nothing about our own window changes.
+                    let task = self.upkeep();
+                    return task.chain(self.beside_strip(Show::Staying));
                 }
                 return match effect {
                     Effect::Nothing => Task::none(),
@@ -677,18 +807,26 @@ impl App {
                     Effect::Pick(second) => self.pick(second),
                     Effect::Rebuild => {
                         // Windows go back until we know where the strip ends up.
-                        self.usable = None;
+                        #[cfg(target_os = "macos")]
+                        {
+                            self.usable = None;
+                        }
                         let close = self.close();
                         Task::batch([close, self.open(false)])
                     }
                     Effect::Quit => {
+                        #[cfg(target_os = "macos")]
                         self.room.stop();
+                        #[cfg(windows)]
+                        platform::forget();
                         std::process::exit(0)
                     }
                 };
             }
             // Closed by the user, not by us: treat it as hidden.
             Message::Closed(id) if self.window == Some(id) => {
+                #[cfg(windows)]
+                platform::forget();
                 self.window = None;
                 self.controller.visible = false;
                 return self.close_menu();
@@ -722,7 +860,7 @@ impl App {
         if self.window.is_some() && (strip::menu_moving(&self.scene()) || page_moving) {
             all.push(iced::time::every(Duration::from_millis(16)).map(|_| Message::Fly));
         }
-        if self.window.is_some() && strip::graph_moving(&self.scene()) {
+        if self.window.is_some() && !self.aside && strip::graph_moving(&self.scene()) {
             all.push(iced::time::every(self.graph_frame).map(|_| Message::Frame));
         }
         // A moment for the new window to draw before it is seen.
@@ -779,7 +917,10 @@ impl App {
             offered: &Card::ALL,
             screens: &self.screens,
             can_reserve: true,
+            #[cfg(target_os = "macos")]
             needs_access: self.controller.config.reserve && !self.trusted,
+            #[cfg(windows)]
+            needs_access: false,
             startup: self.startup,
             shortcut: panel::Shortcut {
                 keys: self.keys.active().map(shortcut::words),
