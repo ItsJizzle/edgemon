@@ -41,9 +41,11 @@ For the Mac (Apple chips), Windows (10 and 11, Intel/AMD and ARM) and Linux (KDE
 - **Live cards:** clock, music, CPU, GPU, memory, graphics memory, disk, network, fans, uptime and the busiest programs. Show the ones you want, in the order you want.
 - **Dials or graphs:** click a dial to step through temperature, load, clock speed and power, or turn it into a line graph of the last minute.
 - **Music controls:** title, artist, cover art and previous, play/pause, next.
+- **App switcher (Mac):** a button for each running app, to bring it forward without the Dock.
 - **22 themes:** ten with artwork behind the cards, six light and dark ones to sit beside your code editor, plus one made from your wallpaper's colours.
 - **Any edge, five sizes:** left, right, top or bottom, or floating as a normal window.
-- **Out of your way:** hide and show it with a key, start it when you log in, and keep other windows from sliding underneath. On Windows it also steps aside for full-screen games and videos.
+- **Out of your way:** hide and show it with a key, start it when you log in, and keep other windows from sliding underneath. On the Mac it can instead hide by itself while a window covers it. On Windows it also steps aside for full-screen games and videos.
+- **Start or centre:** cards begin at one end of the strip, or sit in the middle of it.
 - **Fan control (Linux):** switch between the Modes you have saved in CoolerControl, and boost the fans by hand or automatically when things get hot. The Mac and Windows show fan speeds but never change them.
 
 <p align="center">
@@ -61,6 +63,20 @@ For the Mac (Apple chips), Windows (10 and 11, Intel/AMD and ARM) and Linux (KDE
     <td align="center" width="33%"><img src="docs/media/boost.gif" width="200" alt="The fan Mode button stepping through three Modes, then Boost pressed and counting down"><br><b>Fan Modes and boost</b> (Linux)</td>
   </tr>
 </table>
+
+### Switch apps (Mac)
+
+<p align="center">
+  <img src="docs/media/switcher.gif" width="200" alt="App buttons on the strip being clicked, the ring moving to the app in front">
+</p>
+
+Switch on **App switcher** under **Cards**. It lists the apps the Dock would, which helps if you keep your Dock hidden. A click works like clicking the Dock icon: the app comes forward on whichever screen it is already on. EdgeMon does not move it to another screen. (The icons here are made up.)
+
+### In the middle
+
+<p align="center">
+  <img src="docs/media/centre.gif" width="360" alt="Centre the cards being switched on and off, the cards moving to the middle of the strip and back">
+</p>
 
 ### Busy or clean
 
@@ -86,6 +102,13 @@ For the Mac (Apple chips), Windows (10 and 11, Intel/AMD and ARM) and Linux (KDE
 <p align="center">
   <img src="docs/media/windows.gif" alt="A drawing of a window narrowing to make room for the strip, and widening again while the strip is hidden">
   <br><sub>Other windows move out from under the strip, and back when you hide it. (The window here is a drawing.)</sub>
+</p>
+
+### Or hides by itself (Mac)
+
+<p align="center">
+  <img src="docs/media/autohide.gif" width="480" alt="A drawing of a window covering the strip, which slides away, comes back when the pointer touches the edge and returns for good when the window shrinks">
+  <br><sub>With <b>Auto-hide when covered</b>, the strip leaves while a window is over its place. Touch that edge of the screen to bring it back. It needs no permission. (The window here is a drawing.)</sub>
 </p>
 
 ### Settings and wallpaper colours
@@ -171,7 +194,7 @@ Press **☰** on the strip to open the menu, then pick a page.
 |---|---|
 | **Cards** | Switch cards on or off, move them up or down, choose what each dial reads and whether it is a dial or a graph |
 | **Themes** | Every theme. **Wallpaper** lets you pick one or two colours off your desktop |
-| **Position** | Screen edge, docked or floating, size, which monitor, keeping windows clear, and hiding the strip |
+| **Position** | Screen edge, docked or floating, size, centred cards, which monitor, keeping windows clear or auto-hide, and hiding the strip |
 | **Settings** | Start when you log in, the show/hide key, 12 or 24-hour clock, fan Mode and auto boost (Linux), quit |
 
 On the strip itself:
@@ -249,10 +272,14 @@ Everything EdgeMon can ask you for, why, and what happens if you say no.
 |---|---|---|---|---|
 | "Apple could not verify…", cleared with **Open Anyway** (it may ask for your login password) | The first time you open a downloaded copy, possibly again after an update | Letting EdgeMon run at all | EdgeMon is not notarised by Apple, which needs a paid developer account | EdgeMon does not open |
 | The same warning naming `media.dylib` | The first run with the music card on | Showing what is playing, and the player buttons | macOS tells only Apple's own programs what is playing, so a part of macOS loads EdgeMon's small helper | No music card |
-| **Accessibility** | Only when you switch on **Position > Move windows out of the way** | Moving or narrowing other apps' windows so they are not under the strip | A Mac cannot reserve screen space, and only Accessibility lets an app move another app's window | The strip sits on top of windows; everything else works |
+| **System & App Protection Override** (macOS 27.3 and later) or **Accessibility** (earlier) | Only when you switch on **Position > Move windows out of the way** | Moving or narrowing other apps' windows so they are not under the strip | A Mac cannot reserve screen space, and only this permission lets an app move another app's window. From macOS 27.3 it is broad: it lets an app see and control other apps | The strip sits on top of windows; everything else works |
 | A **Background Items Added** notice (nothing to approve) | When you switch on **Settings > Start when you log in** | Opening EdgeMon when you log in | macOS announces every new login item | Remove it in System Settings and EdgeMon no longer starts by itself |
 
-If **Move windows out of the way** stops working after an update, remove EdgeMon from the Accessibility list with **−**, then switch it on again.
+If you would rather not grant it, switch on **Position > Auto-hide when covered** instead. It needs no permission: the strip slides away while a window covers its place, and comes back when the window moves or you touch that edge of the screen.
+
+On macOS 27.3 or later, allow window moving in **System Settings > Privacy & Security > System & App Protection Override** by choosing **Override System Protections** for EdgeMon. The Accessibility list there is now only for tools such as screen readers.
+
+If **Move windows out of the way** stops working after an update, remove EdgeMon from that list with **−**, then switch it on again.
 
 ### Windows
 
@@ -277,6 +304,7 @@ To set the shortcut yourself, add a command in **System Settings > Keyboard > Sh
 - **No administrator or root access** to run EdgeMon on any system.
 - **No Screen Recording** permission: on the Mac and Linux the wallpaper colour picker is the system's own, and EdgeMon gets only the colour you click. Windows has no picker to borrow, so there EdgeMon reads the one point you click.
 - **No Input Monitoring** for the Mac key.
+- **Nothing at all** for the Mac's auto-hide and app switcher.
 
 ## Privacy
 

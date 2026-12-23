@@ -1,6 +1,6 @@
 [package]
 name = "edgemon-native"
-version = "0.4.0"
+version = "0.5.0"
 edition = "2021"
 publish = false
 
@@ -32,8 +32,8 @@ objc2 = "0.6"
 block2 = "0.6"
 # The easing of the slide.
 objc2-quartz-core = { version = "0.3", default-features = false, features = ["std", "CALayer", "CAMediaTimingFunction", "objc2-core-foundation"] }
-objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "block2", "NSAnimation", "NSAnimationContext", "NSApplication", "NSColor", "NSColorSampler", "NSColorSpace", "NSEvent", "NSResponder", "NSRunningApplication", "NSScreen", "NSView", "NSWindow", "objc2-core-foundation", "objc2-quartz-core"] }
-objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSArray", "NSGeometry", "NSString"] }
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "block2", "NSAnimation", "NSAnimationContext", "NSApplication", "NSBitmapImageRep", "NSGraphics", "NSGraphicsContext", "libc", "NSImage", "NSImageRep", "NSWorkspace", "NSColor", "NSColorSampler", "NSColorSpace", "NSEvent", "NSResponder", "NSRunningApplication", "NSScreen", "NSView", "NSWindow", "objc2-core-foundation", "objc2-quartz-core"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSArray", "NSGeometry", "NSString", "NSURL"] }
 raw-window-handle = "0.6"
 # To move other apps' windows out from under the strip. `macmon` already uses it.
 core-foundation = "0.10"

@@ -504,6 +504,7 @@ impl Win {
             // SAFETY: no arguments.
             uptime_secs: Some(unsafe { GetTickCount64() } / 1000),
             processes: self.processes.clone(),
+            apps: Vec::new(),
         }
     }
 

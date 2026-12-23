@@ -91,6 +91,25 @@ pub struct Reading {
     pub uptime_secs: Option<u64>,
     /// Busiest first. Only read when asked for.
     pub processes: Vec<Process>,
+    /// The apps to switch between, filled in by the app itself (Mac only).
+    pub apps: Vec<RunningApp>,
+}
+
+/// An app that can be brought forward.
+#[derive(Clone, PartialEq)]
+pub struct RunningApp {
+    pub pid: u32,
+    pub name: String,
+    /// It is the one in front.
+    pub active: bool,
+    pub icon: Option<crate::media::Art>,
+}
+
+// Not the icon's thousands of bytes.
+impl std::fmt::Debug for RunningApp {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{} {} {}", self.pid, self.name, self.active)
+    }
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -165,8 +184,37 @@ impl Sensors for Mock {
             } else {
                 Vec::new()
             },
+            apps: mock_apps(),
         }
     }
+}
+
+/// Made-up apps with plain coloured squares for icons.
+fn mock_apps() -> Vec<RunningApp> {
+    static ICONS: std::sync::OnceLock<Vec<crate::media::Art>> = std::sync::OnceLock::new();
+    let icons = ICONS.get_or_init(|| {
+        [[70, 140, 240], [240, 140, 60], [90, 200, 120], [200, 90, 200], [230, 200, 70]]
+            .iter()
+            .enumerate()
+            .map(|(at, &[r, g, b])| crate::media::Art {
+                id: (1 << 62) + at as u64,
+                width: 16,
+                height: 16,
+                pixels: std::sync::Arc::new([r, g, b, 255].repeat(256)),
+            })
+            .collect()
+    });
+    ["Browser", "Mail", "Editor", "Music", "Notes"]
+        .iter()
+        .zip(icons)
+        .enumerate()
+        .map(|(at, (name, icon))| RunningApp {
+            pid: 100 + at as u32,
+            name: (*name).into(),
+            active: at == 2,
+            icon: Some(icon.clone()),
+        })
+        .collect()
 }
 
 pub fn source(mock: bool) -> Box<dyn Sensors> {

@@ -22,7 +22,7 @@ impl History {
     pub fn push(&mut self, at: Instant, reading: &Reading) {
         // Graphs never plot the process list.
         self.started.get_or_insert(at);
-        let kept = Reading { processes: Vec::new(), ..reading.clone() };
+        let kept = Reading { processes: Vec::new(), apps: Vec::new(), ..reading.clone() };
         self.samples.push_back((at, kept));
         while self.samples.front().is_some_and(|(then, _)| at.duration_since(*then) > KEPT) {
             self.samples.pop_front();

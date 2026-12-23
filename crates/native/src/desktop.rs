@@ -29,7 +29,11 @@ use crate::cards::{self, Style};
 use crate::controls::FanBar;
 use crate::panel::{self, Change};
 #[cfg(target_os = "macos")]
+use crate::dodge::{self, Dodge};
+#[cfg(target_os = "macos")]
 use crate::room::{self, Room, Space};
+#[cfg(target_os = "macos")]
+use crate::running::{self, Running};
 use crate::shortcut::{self, Keys, Press};
 use crate::strip::{self, Action, Key, Open, Scene};
 #[cfg(windows)]
@@ -94,6 +98,9 @@ fn commands() -> impl Stream<Item = Message> {
 #[derive(Debug, Clone)]
 enum Message {
     Tick,
+    /// Time to see whether anything covers the strip.
+    #[cfg(target_os = "macos")]
+    Look,
     /// Another frame of a moving graph.
     Frame,
     /// Only to have everything painted again.
@@ -115,6 +122,7 @@ enum Message {
     Command(Command),
     Playing(Option<Playing>),
     Media(Control),
+    App(u32),
     MoveCard(Card, Card),
     Theme(String),
     /// The colour picker answered; `true` is the second colour.
@@ -180,6 +188,7 @@ impl From<Action> for Message {
             Action::Redraw => Self::Redraw,
             Action::Command(command) => Self::Command(command),
             Action::Media(control) => Self::Media(control),
+            Action::App(pid) => Self::App(pid),
             Action::MoveCard(card, onto) => Self::MoveCard(card, onto),
             Action::Theme(id) => Self::Theme(id),
         }
@@ -225,9 +234,18 @@ struct App {
     usable: Option<platform::Usable>,
     #[cfg(target_os = "macos")]
     room: Room,
+    /// For the app switcher.
+    #[cfg(target_os = "macos")]
+    running: Running,
+    /// Auto-hide: whether the strip is out of a window's way.
+    #[cfg(target_os = "macos")]
+    dodge: Dodge,
     /// Whether macOS lets us move other apps' windows.
     #[cfg(target_os = "macos")]
     trusted: bool,
+    /// Made-up readings, apps included.
+    #[cfg(target_os = "macos")]
+    mock: bool,
     /// Standing aside for a full-screen program.
     aside: bool,
     styles: Vec<Style>,
@@ -321,7 +339,13 @@ impl App {
             #[cfg(target_os = "macos")]
             room: Room::new(),
             #[cfg(target_os = "macos")]
-            trusted: room::trusted(),
+            dodge: Dodge::default(),
+            #[cfg(target_os = "macos")]
+            running: Running::default(),
+            #[cfg(target_os = "macos")]
+            mock,
+            #[cfg(target_os = "macos")]
+            trusted: room::trusted_for_all(),
             aside: false,
             styles: Vec::new(),
             player,
@@ -332,9 +356,12 @@ impl App {
         if mock {
             app.show_playing(Some(media::mock()));
         }
-        app.reading = app.sensors.read(false);
+        app.reading = app.read();
         app.history.push(Instant::now(), &app.reading);
         let task = app.open(true);
+        // Time to be seen before anything can send it away.
+        #[cfg(target_os = "macos")]
+        app.dodge.hold(Instant::now() + dodge::ASKED_FOR);
         (app, task)
     }
 
@@ -357,7 +384,13 @@ impl App {
                 player.refresh();
             }
         }
-        self.sensors.read(processes)
+        #[allow(unused_mut)]
+        let mut reading = self.sensors.read(processes);
+        #[cfg(target_os = "macos")]
+        if !self.mock {
+            reading.apps = self.running.list();
+        }
+        reading
     }
 
     /// A new reading, kept for the graphs too.
@@ -379,7 +412,7 @@ impl App {
             strip::float_size(config, &Card::ALL, &self.reading, self.playing.as_ref());
         Place {
             edge: config.edge,
-            thickness: config.thickness,
+            thickness: config.breadth(),
             docked: config.pinned,
             screen: config.monitor.clone(),
             floating,
@@ -392,6 +425,10 @@ impl App {
         let place = self.place();
         let floating = place.floating;
         self.unseen = sliding;
+        #[cfg(target_os = "macos")]
+        {
+            self.dodge.away = false;
+        }
         self.placed = false;
         self.aside = false;
         let config = &self.controller.config;
@@ -617,9 +654,68 @@ impl App {
         let space = self.usable.filter(|_| wanted).map(|screen| Space {
             screen,
             edge: config.edge,
-            thickness: f64::from(config.thickness),
+            thickness: f64::from(config.breadth()),
         });
         self.room.keep(space);
+    }
+
+    /// Whether auto-hide has anything to do: a docked strip that is wanted.
+    #[cfg(target_os = "macos")]
+    fn hides_itself(&self) -> bool {
+        let config = &self.controller.config;
+        config.auto_hide && config.pinned && self.controller.visible
+    }
+
+    /// See what is where the strip goes, and get out of the way or come back.
+    #[cfg(target_os = "macos")]
+    fn look_around(&mut self) -> Task<Message> {
+        let (true, Some(screen)) = (self.hides_itself(), self.usable) else {
+            return Task::none();
+        };
+        let config = &self.controller.config;
+        let (edge, thickness) = (config.edge, f64::from(config.breadth()));
+        let strip = dodge::place(screen, edge, thickness);
+        let pointer = platform::pointer();
+        let seen = dodge::Seen {
+            covered: room::covered(strip),
+            over_strip: !self.dodge.away
+                && pointer.is_some_and(|(at, _)| dodge::over(strip, at)),
+            at_edge: pointer.is_some_and(|(at, _)| dodge::at_edge(screen, edge, at)),
+            button_down: pointer.is_some_and(|(_, down)| down),
+            // A menu left open behind another app does not keep the strip.
+            busy: self.menu.is_some() && platform::in_front(),
+        };
+        match self.dodge.step(Instant::now(), seen) {
+            Some(true) => {
+                let menu = self.close_menu();
+                let strip = if self.unseen { self.close() } else { self.slide(false) };
+                Task::batch([menu, strip])
+            }
+            Some(false) => self.bring_on(),
+            None => Task::none(),
+        }
+    }
+
+    /// Put the strip back on screen.
+    fn bring_on(&mut self) -> Task<Message> {
+        // A window still sliding off turns round; else a new one.
+        let task = match self.window {
+            Some(_) if !self.unseen => self.slide(true),
+            Some(_) => Task::none(),
+            None => self.open(true),
+        };
+        // Read now, so the cards do not show old numbers.
+        self.refresh();
+        task
+    }
+
+    /// Whether there should be a strip on screen.
+    fn wanted(&self) -> bool {
+        #[cfg(target_os = "macos")]
+        if self.dodge.away {
+            return false;
+        }
+        self.controller.visible
     }
 
     /// A change too small to see, which the drawing library takes as a reason
@@ -644,10 +740,21 @@ impl App {
 
     fn act(&mut self, message: Message) -> Task<Message> {
         match message {
+            #[cfg(target_os = "macos")]
+            Message::Look => return self.look_around(),
+            // Asked for while it is out of a window's way: bring it back
+            // rather than hide it.
+            #[cfg(target_os = "macos")]
+            Message::Command(Command::Toggle | Command::Show)
+                if self.dodge.away && self.hides_itself() =>
+            {
+                self.dodge.hold(Instant::now() + dodge::ASKED_FOR);
+                return self.bring_on();
+            }
             Message::Tick => {
                 #[cfg(target_os = "macos")]
                 {
-                    self.trusted = room::trusted();
+                    self.trusted = room::trusted_for_all();
                 }
                 self.refresh();
                 return self.upkeep();
@@ -721,7 +828,7 @@ impl App {
             Message::Arrived => return self.upkeep(),
             Message::Aside(aside) => self.aside = aside,
             // Unless it has been asked back since.
-            Message::Gone(number) if number == self.slides && !self.controller.visible => {
+            Message::Gone(number) if number == self.slides && !self.wanted() => {
                 return self.close();
             }
             Message::Gone(_) => {}
@@ -745,6 +852,14 @@ impl App {
                 }
                 None => {}
             },
+            Message::App(pid) => {
+                #[cfg(target_os = "macos")]
+                if !self.mock {
+                    running::activate(pid);
+                }
+                #[cfg(windows)]
+                let _ = pid;
+            }
             Message::MoveCard(card, onto) => self.controller.move_card(card, onto),
             Message::Theme(id) => self.controller.set_theme(&id),
             Message::Picked(second, colour) => {
@@ -755,7 +870,11 @@ impl App {
             }
             // With the strip hidden, asking for the menu brings both.
             Message::Command(command @ (Command::Menu | Command::Page(_))) => {
-                let shown = if self.controller.visible {
+                #[cfg(target_os = "macos")]
+                let away = self.dodge.away;
+                #[cfg(windows)]
+                let away = false;
+                let shown = if self.controller.visible && !away {
                     Task::none()
                 } else {
                     self.act(Message::Command(Command::Show))
@@ -776,7 +895,7 @@ impl App {
                 if command == Command::ToggleReserve {
                     #[cfg(target_os = "macos")]
                     {
-                        self.trusted = room::trusted();
+                        self.trusted = room::trusted_for_all();
                         if self.controller.config.reserve && !self.trusted {
                             room::ask();
                         }
@@ -785,18 +904,25 @@ impl App {
                     let task = self.upkeep();
                     return task.chain(self.beside_strip(Show::Staying));
                 }
+                // Switched off, or floating now, while out of the way.
+                #[cfg(target_os = "macos")]
+                if self.dodge.away && !self.hides_itself() && self.controller.visible {
+                    self.dodge = Dodge::default();
+                    if effect == Effect::Nothing {
+                        return self.bring_on();
+                    }
+                }
+                #[cfg(target_os = "macos")]
+                if command == Command::AutoHide {
+                    self.dodge.hold(Instant::now() + dodge::ASKED_FOR);
+                    return self.beside_strip(Show::Staying);
+                }
                 return match effect {
                     Effect::Nothing => Task::none(),
                     Effect::Show => {
-                        // A window still sliding off turns round; else a new one.
-                        let task = match self.window {
-                            Some(_) if !self.unseen => self.slide(true),
-                            Some(_) => Task::none(),
-                            None => self.open(true),
-                        };
-                        // Read now, so the cards do not show old numbers.
-                        self.refresh();
-                        task
+                        #[cfg(target_os = "macos")]
+                        self.dodge.hold(Instant::now() + dodge::ASKED_FOR);
+                        self.bring_on()
                     }
                     // Not seen yet, so there is nothing to slide off.
                     Effect::Hide => {
@@ -867,6 +993,11 @@ impl App {
         if self.unseen && self.placed {
             all.push(iced::time::every(Duration::from_millis(30)).map(|_| Message::Appear));
         }
+        // Looking only: no readings or redraws while it is out of the way.
+        #[cfg(target_os = "macos")]
+        if self.hides_itself() {
+            all.push(iced::time::every(dodge::LOOK_EVERY).map(|_| Message::Look));
+        }
         // Hidden means no timer, so no readings and no redraws.
         if self.window.is_some() {
             all.push(iced::time::every(Duration::from_secs(1)).map(|_| Message::Tick));
@@ -917,6 +1048,7 @@ impl App {
             offered: &Card::ALL,
             screens: &self.screens,
             can_reserve: true,
+            can_auto_hide: cfg!(target_os = "macos"),
             #[cfg(target_os = "macos")]
             needs_access: self.controller.config.reserve && !self.trusted,
             #[cfg(windows)]

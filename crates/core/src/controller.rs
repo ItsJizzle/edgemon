@@ -121,7 +121,15 @@ impl Controller {
             }
             Command::NextEdge => self.config.edge = self.config.edge.next(),
             Command::TogglePin => self.config.pinned = !self.config.pinned,
-            Command::ToggleReserve => self.config.reserve = !self.config.reserve,
+            // Making room for the strip and hiding from windows cannot both be on.
+            Command::ToggleReserve => {
+                self.config.reserve = !self.config.reserve;
+                self.config.auto_hide &= !self.config.reserve;
+            }
+            Command::AutoHide => {
+                self.config.auto_hide = !self.config.auto_hide;
+                self.config.reserve &= !self.config.auto_hide;
+            }
             Command::NextSize => {
                 self.config.thickness = THICKNESS
                     .into_iter()
@@ -143,6 +151,7 @@ impl Controller {
                     self.config.monitor = Some(name.clone());
                 }
             }
+            Command::Centre => self.config.centre = !self.config.centre,
             Command::Details => self.config.details = !self.config.details,
             Command::ClockFormat => self.config.clock_12h = !self.config.clock_12h,
             Command::FanAuto => self.config.fan_auto = !self.config.fan_auto,
@@ -188,7 +197,9 @@ impl Controller {
         // Themes, dials and cards only change what is drawn, so the window can stay.
         if matches!(
             command,
-            Command::Details
+            Command::Centre
+                | Command::AutoHide
+                | Command::Details
                 | Command::ClockFormat
                 | Command::FanAuto
                 | Command::ToggleCard(_)

@@ -11,7 +11,7 @@ use edgemon_core::sensors::Reading;
 use edgemon_core::theme;
 use edgemon_core::{Command, Controller, Edge, Page};
 use iced::widget::{container, image, Column, Row};
-use iced::{Alignment, Element, Length, Size};
+use iced::{Alignment, Element, Length, Padding, Size};
 
 use crate::graph;
 use crate::cards::{self, Style, GAP};
@@ -28,6 +28,8 @@ pub enum Action {
     Measured(f32),
     Command(Command),
     Media(Control),
+    /// Bring the app with this process number forward.
+    App(u32),
     /// A card was dragged, or stepped, onto another.
     MoveCard(Card, Card),
     /// A theme tile was pressed.
@@ -105,7 +107,7 @@ impl FanLabels {
 pub fn view<'a>(scene: Scene<'a>, size: Size) -> Element<'a, Action> {
     let config = scene.config;
     let vertical = config.edge.is_vertical();
-    let cross = config.thickness.saturating_sub(8) as f32;
+    let cross = config.breadth().saturating_sub(8) as f32;
     let look = scene.look;
 
     let held = FanLabels::bar(scene.fans.as_ref());
@@ -129,13 +131,29 @@ pub fn view<'a>(scene: Scene<'a>, size: Size) -> Element<'a, Action> {
     let past = Some((scene.history, Instant::now()));
     let panels = panels(config, scene.offered, scene.reading, scene.playing, past);
     let grid = cards::grid(panels, cross, room, vertical);
+    // Centred on the whole strip, but never under the pinned buttons.
+    let spare = (room - grid.length(vertical)).max(0.0);
+    let lead = if config.centre {
+        ((along - grid.length(vertical)) / 2.0).clamp(0.0, spare)
+    } else {
+        0.0
+    };
+    let lead = if vertical {
+        Padding::ZERO.top(lead)
+    } else {
+        Padding::ZERO.left(lead)
+    };
     let dial = |card| match card {
         Card::Clock => Action::Command(Command::ClockFormat),
         card => Action::Command(Command::Dial(card)),
     };
-    let body = cards::view(grid, look, scene.art, vertical, Action::Media, Action::MoveCard, dial);
+    let clicked = |button| match button {
+        cards::Clicked::Media(control) => Action::Media(control),
+        cards::Clicked::App(pid) => Action::App(pid),
+    };
+    let body = cards::view(grid, look, scene.art, vertical, clicked, Action::MoveCard, dial);
 
-    let body = container(body).width(Length::Fill).height(Length::Fill);
+    let body = container(body).padding(lead).width(Length::Fill).height(Length::Fill);
     if vertical {
         Column::new()
             .push(body.center_x(Length::Fill))
@@ -269,7 +287,7 @@ pub fn graph_frame(scene: &Scene) -> Duration {
     let past = Some((scene.history, Instant::now()));
     let panels = panels(scene.config, scene.offered, scene.reading, scene.playing, past);
     // About the height of a plot on a side edge.
-    let tall = (scene.config.thickness as f32 * 0.5).clamp(30.0, 64.0);
+    let tall = (scene.config.breadth() as f32 * 0.5).clamp(30.0, 64.0);
     let frames = panels.iter().filter_map(cards::Panel::plot).map(|plot| graph::frame(plot, tall));
     frames.min().unwrap_or(graph::CALM)
 }
@@ -329,14 +347,14 @@ pub fn float_size(
     playing: Option<&Playing>,
 ) -> (u32, u32) {
     let vertical = config.edge.is_vertical();
-    let cross = config.thickness.saturating_sub(8) as f32;
+    let cross = config.breadth().saturating_sub(8) as f32;
     let panels = panels(config, offered, reading, playing, None);
     let cards = cards::grid(panels, cross, f32::MAX, vertical).length(vertical);
     let length = cards + controls::bar_length(FanBar::Boost, vertical) + GAP + 8.0;
     if vertical {
-        (config.thickness, length.clamp(360.0, 1300.0) as u32)
+        (config.breadth(), length.clamp(360.0, 1300.0) as u32)
     } else {
-        (length.clamp(870.0, 3000.0) as u32, config.thickness)
+        (length.clamp(870.0, 3000.0) as u32, config.breadth())
     }
 }
 
@@ -361,6 +379,33 @@ mod tests {
             }
             assert_eq!(slide.at(began + Duration::from_secs(1)), (to, true));
         }
+    }
+
+    #[test]
+    fn pressing_an_app_asks_for_that_app() {
+        let config = Config { cards: vec![Card::Apps], ..Config::default() };
+        let all = styles(&config);
+        let history = History::default();
+        let mut sensors = edgemon_core::sensors::Mock::default();
+        let reading = edgemon_core::sensors::Sensors::read(&mut sensors, false);
+        let size = Size::new(96.0, 800.0);
+        let scene = Scene {
+            config: &config,
+            look: &all[0],
+            reading: &reading,
+            history: &history,
+            playing: None,
+            art: None,
+            menu: None,
+            fans: None,
+            offered: &Card::ALL,
+        };
+        let mut screen =
+            iced_test::Simulator::with_size(iced::Settings::default(), size, view(scene, size));
+        screen.point_at(Point::new(48.0, 30.0));
+        screen.simulate(iced_test::simulator::click());
+        let asked: Vec<Action> = screen.into_messages().collect();
+        assert!(asked.iter().any(|a| matches!(a, Action::App(100))), "{asked:?}");
     }
 
     /// Presses, frames and moves on the drawn strip.

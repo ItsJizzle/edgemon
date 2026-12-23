@@ -53,6 +53,10 @@ pub enum Command {
     Dial(Card),
     /// Show the lines under the dials, or the dials alone.
     Details,
+    /// Hide while a window covers the strip, or stay put.
+    AutoHide,
+    /// Put the cards in the middle of the strip, or back at its start.
+    Centre,
     /// Switch the clock between 24 and 12 hours.
     ClockFormat,
     /// Show or hide a card.
@@ -96,6 +100,8 @@ impl Command {
             "cpu-dial" => Self::Dial(Card::Cpu),
             "gpu-dial" => Self::Dial(Card::Gpu),
             "details" => Self::Details,
+            "centre" => Self::Centre,
+            "auto-hide" => Self::AutoHide,
             "clock" => Self::ClockFormat,
             "card" => Self::ToggleCard(Card::parse(value?)?),
             "graph" => Self::Graph(
@@ -133,6 +139,8 @@ impl Command {
             Self::Page(page) => format!("page {}", page.name().to_lowercase()),
             Self::Dial(card) => format!("dial {}", card.name()),
             Self::Details => "details".into(),
+            Self::Centre => "centre".into(),
+            Self::AutoHide => "auto-hide".into(),
             Self::ClockFormat => "clock".into(),
             Self::ToggleCard(card) => format!("card {}", card.name()),
             Self::Graph(card) => format!("graph {}", card.name()),
@@ -175,6 +183,8 @@ mod tests {
             Command::Page(Page::Position),
             Command::Dial(Card::Ram),
             Command::Details,
+            Command::Centre,
+            Command::AutoHide,
             Command::ClockFormat,
             Command::ToggleCard(Card::Vram),
             Command::CardUp(Card::Processes),

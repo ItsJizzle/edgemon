@@ -17,8 +17,10 @@ use std::time::{Duration, Instant};
 use edgemon_core::config::{Card, Config};
 use edgemon_core::fans::{FanMode, FanState};
 use edgemon_core::history::History;
-use edgemon_core::media::{Control, Playing};
-use edgemon_core::sensors::{Disk, Fan, LocalTime, Memory, Network, Process, Processor, Reading};
+use edgemon_core::media::{Art, Control, Playing};
+use edgemon_core::sensors::{
+    Disk, Fan, LocalTime, Memory, Network, Process, Processor, Reading, RunningApp,
+};
 use edgemon_core::theme::Rgb;
 use edgemon_core::{Command, Controller, Edge, Page};
 use iced::theme::Base;
@@ -93,10 +95,80 @@ fn reading(t: f64, fans: bool) -> Reading {
             Vec::new()
         },
         uptime_secs: Some(183_900),
+        apps: apps(APP_IN_FRONT),
         processes: [("game", 38.0), ("obs", 11.0), ("browser", 4.0)]
             .map(|(name, cpu)| Process { name: name.into(), cpu })
             .to_vec(),
     }
+}
+
+const APP_IN_FRONT: u32 = 3;
+
+/// An icon of our own for a made-up app: a rounded square with a simple mark.
+fn mark(at: u32, colour: [u8; 3]) -> Art {
+    const SIDE: i32 = 96;
+    let mut pixels = Vec::new();
+    for y in 0..SIDE {
+        for x in 0..SIDE {
+            let (dx, dy) = (x as f32 - 47.5, y as f32 - 47.5);
+            let corner = |d: f32| (d.abs() - 24.0).max(0.0);
+            let inside = corner(dx).hypot(corner(dy)) <= 20.0;
+            let far = dx.hypot(dy);
+            let white = match at {
+                // A globe, an envelope, lines of code, a note, a page.
+                1 => (far - 24.0).abs() < 3.0 || (dy.abs() < 3.0 && far < 24.0) || {
+                    (dx.hypot(dy * 0.45) - 11.0).abs() < 2.5
+                },
+                2 => {
+                    let edge = (dx.abs() - 27.0).abs() < 3.0 && dy.abs() < 21.0;
+                    let ends = (dy.abs() - 18.0).abs() < 3.0 && dx.abs() < 28.0;
+                    let flap = (dy - (6.0 - dx.abs() * 0.85)).abs() < 3.0 && dx.abs() < 27.0;
+                    edge || ends || flap
+                }
+                3 => [(-16.0, -8.0, 18.0), (-4.0, 0.0, 26.0), (8.0, -8.0, 8.0), (20.0, -2.0, 20.0)]
+                    .iter()
+                    .any(|&(row, left, long)| {
+                        (dy - row).abs() < 3.0 && dx > left - 14.0 && dx < left - 14.0 + long + 8.0
+                    }),
+                4 => {
+                    let head = (dx + 10.0).hypot(dy - 15.0) < 10.0;
+                    let stem = (dx - 0.0).abs() < 2.5 && dy > -24.0 && dy < 15.0;
+                    let flag = (dy - (-22.0 + dx * 0.5)).abs() < 4.0 && dx > 0.0 && dx < 18.0;
+                    head || stem || flag
+                }
+                _ => dx.abs() < 20.0 && [-18.0, -6.0, 6.0, 18.0].iter().any(|r| (dy - r).abs() < 3.0),
+            };
+            pixels.extend(if white { [255, 255, 255] } else { colour });
+            pixels.push(if inside { 255 } else { 0 });
+        }
+    }
+    Art {
+        id: 1000 + u64::from(at),
+        width: SIDE as u32,
+        height: SIDE as u32,
+        pixels: std::sync::Arc::new(pixels),
+    }
+}
+
+/// Made-up apps, so no real program's name or icon is shown.
+fn apps(front: u32) -> Vec<RunningApp> {
+    static MARKS: std::sync::OnceLock<Vec<Art>> = std::sync::OnceLock::new();
+    let marks = MARKS.get_or_init(|| {
+        let colours =
+            [[52, 120, 220], [214, 96, 60], [86, 74, 168], [200, 62, 120], [72, 150, 100]];
+        colours.into_iter().zip(1..).map(|(colour, at)| mark(at, colour)).collect()
+    });
+    ["Browser", "Mail", "Editor", "Music", "Notes"]
+        .iter()
+        .zip(marks)
+        .zip(1..)
+        .map(|((name, icon), pid)| RunningApp {
+            pid,
+            name: (*name).into(),
+            active: pid == front,
+            icon: Some(icon.clone()),
+        })
+        .collect()
 }
 
 /// The minute of readings up to virtual second `t`, ending now.
@@ -203,6 +275,8 @@ const MODES: [&str; 3] = ["Standard", "Quiet night", "Gaming"];
 struct World<'f> {
     folder: &'f mut Folder,
     controller: Controller,
+    /// The made-up app in front.
+    front: u32,
     playing: Playing,
     cover: image::Handle,
     /// The room the strip is in: a screen, or just enough for it.
@@ -250,6 +324,7 @@ impl<'f> World<'f> {
         Self {
             folder,
             controller: Controller::new(config, None),
+            front: APP_IN_FRONT,
             playing,
             cover,
             screen,
@@ -316,7 +391,7 @@ impl<'f> World<'f> {
     fn strip_window(&self) -> (Point, Size) {
         let config = self.config();
         let (w, h, m) = (self.screen.width, self.screen.height, self.margin);
-        let thick = config.thickness as f32;
+        let thick = config.breadth() as f32;
         let size = if config.edge.is_vertical() {
             Size::new(thick, h - 2.0 * m)
         } else {
@@ -427,6 +502,7 @@ impl<'f> World<'f> {
             offered: &Card::ALL,
             screens,
             can_reserve: true,
+            can_auto_hide: true,
             needs_access: false,
             startup: self.startup,
             shortcut: Shortcut {
@@ -473,7 +549,8 @@ impl<'f> World<'f> {
         let now = Event::Window(window::Event::RedrawRequested(
             self.base + Duration::from_millis(self.clock),
         ));
-        let reading = reading(self.seconds(), self.fans);
+        let mut reading = reading(self.seconds(), self.fans);
+        reading.apps = apps(self.front);
         let history = history(self.seconds(), self.fans);
         let themes = self.styles();
         let pointer = self.pointer;
@@ -563,6 +640,7 @@ impl<'f> World<'f> {
             Action::Theme(id) => self.controller.set_theme(&id),
             Action::Dial(card, dial) => self.controller.set_dial(card, dial),
             Action::Media(Control::PlayPause) => self.playing.playing = !self.playing.playing,
+            Action::App(pid) => self.front = pid,
             Action::Startup(on) => self.startup = on,
             Action::Shortcut(Key::Change) => self.listening = true,
             Action::Command(Command::Dial(card)) => {
@@ -584,10 +662,10 @@ impl<'f> World<'f> {
                 };
             }
             Action::Command(command) => {
-                let window = (self.config().edge, self.config().thickness);
+                let window = (self.config().edge, self.config().breadth());
                 self.controller.apply(command, &[]);
                 // A new edge or size is a new window.
-                if window != (self.config().edge, self.config().thickness) {
+                if window != (self.config().edge, self.config().breadth()) {
                     self.strip_cache = Cache::default();
                 }
             }
@@ -1007,6 +1085,69 @@ fn windows(folder: &mut Folder) {
     w.finish("windows", 50);
 }
 
+/// Clicking round the app switcher.
+fn switcher(folder: &mut Folder) {
+    let screen = Size::new(96.0 + 2.0 * MARGIN, 700.0);
+    let cards = [Clock, Card::Apps, Cpu, Gpu];
+    let mut w = World::new(folder, config("arc", &cards, &[]), screen, MARGIN);
+    w.wait(1100);
+    for app in [1, 4, 2] {
+        let button = w.on_strip(move |a| matches!(a, Action::App(pid) if *pid == app));
+        w.click(button);
+        w.wait(1000);
+        assert_eq!(w.front, app);
+    }
+    w.finish("switcher", 75);
+}
+
+/// A window covers the strip, the pointer calls it back, the window leaves.
+fn autohide(folder: &mut Folder) {
+    let screen = Size::new(960.0, 800.0);
+    let mut w = World::new(folder, config("aurora", &USUAL, &[Cpu, Net]), screen, 0.0);
+    let (short, long) = (760.0, 900.0);
+    let grow = |w: &mut World<'_>, from: f32, to: f32| {
+        for step in 1..=8 {
+            let width = from + (to - from) * step as f32 / 8.0;
+            w.under = vec![plain_window(width)];
+            w.snap(FRAME);
+        }
+    };
+    w.under = vec![plain_window(short)];
+    w.wait(1400);
+    grow(&mut w, short, long);
+    w.wait(400);
+    slide(&mut w, false);
+    w.wait(1100);
+    w.glide(Point::new(screen.width - 2.0, 400.0));
+    w.wait(150);
+    slide(&mut w, true);
+    w.wait(1500);
+    w.glide(Point::new(420.0, 420.0));
+    w.wait(400);
+    slide(&mut w, false);
+    w.wait(900);
+    grow(&mut w, long, short);
+    w.wait(400);
+    slide(&mut w, true);
+    w.wait(1200);
+    w.finish("autohide", 50);
+}
+
+fn centre(folder: &mut Folder) {
+    let cards = [Clock, Cpu, Gpu, Ram];
+    let mut w = World::new(folder, config("deep", &cards, &[]), WITH_PAGE, MARGIN);
+    w.wait(900);
+    w.open_menu(Page::Position);
+    w.wait(500);
+    for _ in 0..2 {
+        w.click(w.beside_label("Centre the cards", 270.0, 0.0));
+        w.wait(1400);
+    }
+    w.close_menu();
+    w.wait(600);
+    w.finish("centre", 50);
+}
+
 fn settings(folder: &mut Folder) {
     let screen = Size::new(520.0, WITH_PAGE.height);
     let mut w = World::new(folder, config("samurai", &USUAL, &[Cpu, Net]), screen, MARGIN);
@@ -1180,7 +1321,7 @@ fn showcase() {
     };
     let mut folder = Folder { path: path.into(), saved: HashSet::new() };
     let only = std::env::var("EDGEMON_ONLY").unwrap_or_default();
-    let all: [Made; 14] = [
+    let all: [Made; 17] = [
         ("stills", stills),
         ("menu", menu),
         ("drag", drag),
@@ -1195,6 +1336,9 @@ fn showcase() {
         ("boost", boost),
         ("modes", modes),
         ("live", live),
+        ("switcher", switcher),
+        ("autohide", autohide),
+        ("centre", centre),
     ];
     for (name, make) in all {
         if only.is_empty() || only.split(',').any(|wanted| wanted == name) {

@@ -11,13 +11,14 @@ use std::time::Instant;
 use edgemon_core::config::{Card, Config, Dial};
 use edgemon_core::history::{History, SPAN};
 use edgemon_core::media::{Control, Playing};
-use edgemon_core::sensors::{Disk, LocalTime, Memory, Processor, Reading};
+use edgemon_core::sensors::{Disk, LocalTime, Memory, Processor, Reading, RunningApp};
 use edgemon_core::theme::{Rgb, Theme as ThemeFile};
 use iced::widget::canvas;
 use iced::widget::image::Handle;
 use iced::widget::text::Alignment as Align;
 use iced::{alignment, mouse, Color, Element, Font, Length, Point, Radians, Rectangle, Renderer, Size, Theme};
 
+use crate::apps;
 use crate::graph::{self, Plot, Trace, DELAY};
 use crate::shelf::{Shelf, Slot};
 use crate::media::{self, Song};
@@ -185,6 +186,16 @@ enum Body {
     },
     /// Drawn by `media.rs`, which needs clickable buttons.
     Media(Option<Song>),
+    /// Drawn by `apps.rs`, for the same reason.
+    Apps(Vec<RunningApp>),
+}
+
+/// A button pressed on a card.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Clicked {
+    Media(Control),
+    /// The app with this process number.
+    App(u32),
 }
 
 #[derive(Debug, Clone)]
@@ -230,6 +241,7 @@ pub fn available(card: Card, reading: &Reading) -> bool {
         Card::Disk => !reading.disks.is_empty(),
         Card::Network => reading.network.is_some(),
         Card::Fans => !reading.fans.is_empty(),
+        Card::Apps => !reading.apps.is_empty(),
         Card::Uptime => reading.uptime_secs.is_some(),
     }
 }
@@ -312,6 +324,15 @@ fn add(
         Card::Uptime => panels.extend(
             reading.uptime_secs.map(|s| list("Uptime", vec![(uptime(s), String::new())])),
         ),
+        Card::Apps => {
+            if !reading.apps.is_empty() {
+                panels.push(Panel {
+                    name: "Apps".into(),
+                    card: None,
+                    body: Body::Apps(reading.apps.clone()),
+                });
+            }
+        }
         Card::Processes => {
             let mut rows: Vec<(String, String)> = reading
                 .processes
@@ -451,7 +472,7 @@ impl Panel {
     /// Wide cards take a whole row (or column) of the grid to themselves.
     fn wide(&self) -> bool {
         match &self.body {
-            Body::Clock { .. } | Body::Media(_) => true,
+            Body::Clock { .. } | Body::Media(_) | Body::Apps(_) => true,
             Body::List(rows) => rows.len() > 2,
             Body::Gauge { .. } | Body::Graph { .. } => false,
         }
@@ -489,6 +510,16 @@ impl Panel {
                 (room - media::UNDER - media::SPACE).max(100.0)
             }
             (Body::Media(Some(_)), false) => room + media::SPACE + media::BESIDE,
+            (Body::Apps(running), true) => {
+                let across = ((room / apps::SIDE).floor() as usize).clamp(1, running.len().max(1));
+                let side = (room / across as f32).min(apps::SIDE * 1.2);
+                running.len().div_ceil(across) as f32 * side
+            }
+            (Body::Apps(running), false) => {
+                let rows = ((room / apps::SIDE).floor() as usize).clamp(1, running.len().max(1));
+                let side = (room / rows as f32).min(apps::SIDE * 1.2);
+                running.len().div_ceil(rows) as f32 * side
+            }
             (Body::List(rows), true) => {
                 let columns = ((room / 104.0).floor() as usize).clamp(1, rows.len().max(1));
                 (rows.len().div_ceil(columns) + 1) as f32 * LINE + 4.0
@@ -874,13 +905,18 @@ fn card<'a, M: Clone + 'a>(
     scale: f32,
     style: &'a Style,
     art: Option<&Handle>,
-    on_press: impl Fn(Control) -> M,
+    on_press: impl Fn(Clicked) -> M,
 ) -> Element<'a, M> {
     let Cell { panel, width, height } = cell;
+    if let Body::Apps(running) = &panel.body {
+        let press = |pid| on_press(Clicked::App(pid));
+        return apps::view(running, style, scale, (width, height), press);
+    }
     if let Body::Media(song) = &panel.body {
         // Bigger words than this only cut song titles off sooner.
         let words = scale.min(1.35);
-        return media::view(song.as_ref(), art, style, words, (width, height), on_press);
+        let press = |control| on_press(Clicked::Media(control));
+        return media::view(song.as_ref(), art, style, words, (width, height), press);
     }
     canvas(Drawn { panel, scale, style })
         .width(Length::Fixed(width))
@@ -894,7 +930,7 @@ pub fn view<'a, M: Clone + 'a>(
     style: &'a Style,
     art: Option<&Handle>,
     vertical: bool,
-    on_press: impl Fn(Control) -> M + Clone,
+    on_press: impl Fn(Clicked) -> M + Clone,
     on_move: impl Fn(Card, Card) -> M + 'a,
     on_tap: impl Fn(Card) -> M + 'a,
 ) -> Element<'a, M> {
@@ -1178,7 +1214,7 @@ impl Drawn<'_> {
         let tag = if style.cyber { name.to_uppercase() } else { name.clone() };
         let tag_color = if style.cyber { style.border } else { style.dim };
         match &self.panel.body {
-            Body::Media(_) => {}
+            Body::Media(_) | Body::Apps(_) => {}
             Body::Gauge { fill, value, lines } => {
                 let count = lines.len() as f32;
                 let dial = dial_side(width, k, lines.len()).min(height);

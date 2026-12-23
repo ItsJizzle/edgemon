@@ -110,6 +110,8 @@ impl From<Action> for Message {
             Action::Report | Action::Redraw => Self::Redraw,
             Action::Command(command) => Self::Command(command),
             Action::Media(control) => Self::Media(control),
+            // The switcher is not built for Linux yet.
+            Action::App(_) => Self::Redraw,
             Action::MoveCard(card, onto) => Self::MoveCard(card, onto),
             Action::Theme(id) => Self::Theme(id),
         }
@@ -304,7 +306,7 @@ impl App {
 
     /// The margin that leaves `share` of a docked strip off its edge.
     fn margin(&self, share: f32) -> Margin {
-        let away = -(share * self.controller.config.thickness as f32).round() as i32;
+        let away = -(share * self.controller.config.breadth() as f32).round() as i32;
         let mut margin = Margin::default();
         match self.controller.config.edge {
             Edge::Left => margin.left = away,
@@ -319,7 +321,7 @@ impl App {
     fn zone(&self) -> i32 {
         let config = &self.controller.config;
         if config.reserve {
-            config.thickness as i32
+            config.breadth() as i32
         } else {
             0
         }
@@ -376,7 +378,7 @@ impl App {
         let margin = sliding.then(|| self.margin(1.0));
         let zone = if sliding { 0 } else { self.zone() };
         let config = &self.controller.config;
-        let thickness = config.thickness;
+        let thickness = config.breadth();
         let (id, task) = if config.pinned {
             let (anchor, size) = match config.edge {
                 Edge::Left => (
@@ -428,7 +430,7 @@ impl App {
     /// docked one goes: level with its button on the strip.
     fn panel_place(&self) -> (u32, Anchor, Margin) {
         let config = &self.controller.config;
-        let thickness = config.thickness;
+        let thickness = config.breadth();
         let vertical = config.edge.is_vertical();
         let own = config.monitor.as_ref().or(self.output.as_ref());
         let area = self.areas.iter().find(|(name, _)| own.is_none_or(|own| own == name));
@@ -916,6 +918,7 @@ impl App {
             offered: &Card::ALL,
             screens: &self.screens,
             can_reserve: true,
+            can_auto_hide: false,
             needs_access: false,
             startup: self.startup,
             shortcut: panel::Shortcut {

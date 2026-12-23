@@ -7,6 +7,8 @@
 #[cfg(any(target_os = "linux", target_os = "macos", windows))]
 mod art;
 #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+mod apps;
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 mod cards;
 #[cfg(any(target_os = "linux", target_os = "macos", windows))]
 mod controls;
@@ -37,7 +39,11 @@ mod shortcut;
 #[cfg(target_os = "macos")]
 mod appkit;
 #[cfg(target_os = "macos")]
+mod dodge;
+#[cfg(target_os = "macos")]
 mod room;
+#[cfg(target_os = "macos")]
+mod running;
 
 #[cfg(windows)]
 mod console;

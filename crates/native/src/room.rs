@@ -3,7 +3,7 @@
 //! narrows them, which needs the Accessibility permission. Sizes are in points,
 //! counted down from the top of the main screen, as macOS does for windows.
 
-use std::ffi::c_void;
+use std::ffi::{c_char, c_void, CStr};
 use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
 use std::time::Duration;
 
@@ -252,16 +252,52 @@ impl Mover {
     }
 }
 
-/// Whether macOS lets this app move other apps' windows.
+/// Whether macOS lets this app move any other app's windows. From macOS 27.3
+/// that may be only the apps the user chose; `trusted_for_all` tells.
 pub fn trusted() -> bool {
     // SAFETY: takes nothing and only answers.
     unsafe { AXIsProcessTrusted() != 0 }
 }
 
+/// Whether macOS lets this app move every other app's windows.
+pub fn trusted_for_all() -> bool {
+    match every_app() {
+        Some(option) => {
+            let options = CFDictionary::from_CFType_pairs(&[option]);
+            // SAFETY: the dictionary lives through the call.
+            unsafe { AXIsProcessTrustedWithOptions(options.as_concrete_TypeRef()) != 0 }
+        }
+        None => trusted(),
+    }
+}
+
+/// Whether macOS has the newer permission, given under System & App Protection
+/// Override (27.3 and later).
+pub fn per_app() -> bool {
+    every_app().is_some()
+}
+
+/// The option naming every app as the target. macOS 27.3 added it, so it is
+/// looked up while running: linking to it would stop older macOS starting us.
+fn every_app() -> Option<(CFString, CFType)> {
+    let constant = |name: &CStr| {
+        // SAFETY: a plain lookup by a nul-ended name.
+        let found = unsafe { dlsym(RTLD_DEFAULT, name.as_ptr()) } as *const CFStringRef;
+        // SAFETY: when found, the symbol is a constant holding a CFString.
+        (!found.is_null()).then(|| unsafe { CFString::wrap_under_get_rule(*found) })
+    };
+    let key = constant(c"kAXTrustedCheckOptionTargetBundleIdentifier")?;
+    let all = constant(c"kAXTrustedCheckTargetAllApplications")?;
+    Some((key, all.as_CFType()))
+}
+
 /// Have macOS ask for the permission, if it is not given yet.
 pub fn ask() {
     let prompt = CFString::from_static_string("AXTrustedCheckOptionPrompt");
-    let options = CFDictionary::from_CFType_pairs(&[(prompt, CFBoolean::true_value())]);
+    let mut options = vec![(prompt, CFBoolean::true_value().as_CFType())];
+    // Without a target, macOS 27.3 asks nothing.
+    options.extend(every_app());
+    let options = CFDictionary::from_CFType_pairs(&options);
     // SAFETY: the dictionary lives through the call.
     unsafe { AXIsProcessTrustedWithOptions(options.as_concrete_TypeRef()) };
 }
@@ -275,9 +311,9 @@ fn number(dict: &CFDictionary<CFString, CFType>, key: &'static str) -> Option<f6
     dict.find(CFString::from_static_string(key))?.downcast::<CFNumber>()?.to_f64()
 }
 
-/// The apps with an ordinary window on screen reaching under the strip. Needs no
+/// The ordinary windows of other apps on screen: whose, and where. Needs no
 /// permission.
-fn apps_under(space: &Space) -> Vec<i32> {
+fn ordinary_windows() -> Vec<(i32, Rect)> {
     // On screen only, without the desktop.
     // SAFETY: the call takes plain numbers and returns an array we own, or null.
     let list = unsafe { CGWindowListCopyWindowInfo(1 | 16, 0) };
@@ -287,7 +323,7 @@ fn apps_under(space: &Space) -> Vec<i32> {
     // SAFETY: not null, and owned by us from here.
     let list: CFArray = unsafe { CFArray::wrap_under_create_rule(list) };
     let own = f64::from(std::process::id());
-    let mut apps = Vec::new();
+    let mut windows = Vec::new();
     for item in list.iter() {
         let window = dictionary(*item);
         let bounds = window.find(CFString::from_static_string("kCGWindowBounds"));
@@ -307,15 +343,37 @@ fn apps_under(space: &Space) -> Vec<i32> {
         ) else {
             continue;
         };
-        if layer != 0.0 || app == own {
+        let unseen = number(&window, "kCGWindowAlpha") == Some(0.0);
+        if layer != 0.0 || app == own || unseen {
             continue;
         }
-        let app = app as i32;
-        if space.cleared(Rect { x, y, width, height }).is_some() && !apps.contains(&app) {
+        windows.push((app as i32, Rect { x, y, width, height }));
+    }
+    windows
+}
+
+/// The apps with a window reaching under the strip.
+fn apps_under(space: &Space) -> Vec<i32> {
+    let mut apps = Vec::new();
+    for (app, window) in ordinary_windows() {
+        if space.cleared(window).is_some() && !apps.contains(&app) {
             apps.push(app);
         }
     }
     apps
+}
+
+/// Whether two areas share more than a sliver.
+fn overlap(a: Rect, b: Rect) -> bool {
+    a.x + a.width - SLACK > b.x
+        && b.x + b.width - SLACK > a.x
+        && a.y + a.height - SLACK > b.y
+        && b.y + b.height - SLACK > a.y
+}
+
+/// Whether another app's window reaches into `area`.
+pub fn covered(area: Rect) -> bool {
+    ordinary_windows().iter().any(|(_, window)| overlap(*window, area))
 }
 
 fn attribute(element: &CFType, name: &'static str) -> Option<CFType> {
@@ -411,6 +469,13 @@ fn set_frame(window: &CFType, from: Rect, to: Rect) {
     }
 }
 
+/// Search every library already loaded.
+const RTLD_DEFAULT: *mut c_void = -2isize as *mut c_void;
+
+extern "C" {
+    fn dlsym(handle: *mut c_void, name: *const c_char) -> *const c_void;
+}
+
 #[link(name = "ApplicationServices", kind = "framework")]
 extern "C" {
     fn AXIsProcessTrusted() -> u8;
@@ -455,6 +520,8 @@ mod tests {
         let wide = Space { screen, edge: Edge::Right, thickness: 99_900.0 };
         println!("{} apps reach past the first 100 points", apps_under(&wide).len());
         assert!(windows_of(std::process::id() as i32).is_empty());
+        // Both only ask; neither prompts.
+        println!("per app: {}, all apps: {}", per_app(), trusted_for_all());
     }
 
     #[test]

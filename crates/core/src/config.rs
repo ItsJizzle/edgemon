@@ -6,6 +6,9 @@ use serde::{Deserialize, Serialize};
 /// The wider ones have room for two or three columns of cards.
 pub const THICKNESS: [u32; 5] = [72, 96, 140, 210, 280];
 
+/// The smallest size on a top or bottom strip.
+const FLAT_SMALLEST: u32 = 56;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Edge {
@@ -88,6 +91,8 @@ pub enum Card {
     Fans,
     Uptime,
     Processes,
+    /// Buttons to switch between running apps.
+    Apps,
 }
 
 impl Card {
@@ -95,7 +100,7 @@ impl Card {
     pub const GRAPHABLE: [Card; 7] =
         [Self::Cpu, Self::Gpu, Self::Ram, Self::Vram, Self::Disk, Self::Network, Self::Fans];
 
-    pub const ALL: [Card; 11] = [
+    pub const ALL: [Card; 12] = [
         Self::Clock,
         Self::Media,
         Self::Cpu,
@@ -107,6 +112,7 @@ impl Card {
         Self::Fans,
         Self::Uptime,
         Self::Processes,
+        Self::Apps,
     ];
 
     pub fn name(self) -> &'static str {
@@ -122,6 +128,7 @@ impl Card {
             Self::Fans => "fans",
             Self::Uptime => "uptime",
             Self::Processes => "processes",
+            Self::Apps => "apps",
         }
     }
 
@@ -160,6 +167,10 @@ pub struct Config {
     pub thickness: u32,
     /// Docked to an edge and on top. Off means a normal floating window.
     pub pinned: bool,
+    /// A docked strip hides while a window covers it (Mac only).
+    pub auto_hide: bool,
+    /// Cards sit in the middle of the strip's length, not at its start.
+    pub centre: bool,
     /// Keep maximised windows out from under a docked strip.
     pub reserve: bool,
     /// Monitor name. `None` lets the desktop choose.
@@ -204,6 +215,16 @@ impl Config {
         Some(crate::theme::wallpaper(main, parse(&self.wallpaper_second)))
     }
 
+    /// How thick the strip is drawn. The smallest size is slimmer along the top
+    /// or bottom, where the same thickness makes much bigger cards.
+    pub fn breadth(&self) -> u32 {
+        if !self.edge.is_vertical() && self.thickness == THICKNESS[0] {
+            FLAT_SMALLEST
+        } else {
+            self.thickness
+        }
+    }
+
     /// What the dial on this card shows. `None` for cards without a dial.
     pub fn dial(&self, card: Card) -> Option<Dial> {
         Some(match card {
@@ -234,6 +255,8 @@ impl Default for Config {
             edge: Edge::default(),
             thickness: THICKNESS[1],
             pinned: true,
+            auto_hide: false,
+            centre: false,
             reserve: false,
             monitor: None,
             cpu_dial: Dial::default(),
@@ -248,7 +271,8 @@ impl Default for Config {
             fan_watch: Dial::Temp,
             fan_on: 80.0,
             fan_off: 70.0,
-            cards: Card::ALL.to_vec(),
+            // The app switcher is for those who ask for it.
+            cards: Card::ALL.into_iter().filter(|card| *card != Card::Apps).collect(),
             graphs: Vec::new(),
             theme: "neon".into(),
             wallpaper_main: None,
@@ -296,6 +320,15 @@ impl Config {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_smallest_size_is_slimmer_along_the_top_and_bottom() {
+        let at = |edge, thickness| Config { edge, thickness, ..Config::default() }.breadth();
+        assert_eq!(at(Edge::Left, 72), 72);
+        assert_eq!(at(Edge::Top, 72), 56);
+        assert_eq!(at(Edge::Bottom, 72), 56);
+        assert_eq!(at(Edge::Top, 96), 96);
+    }
 
     #[test]
     fn knows_which_sides_lead_to_another_screen() {

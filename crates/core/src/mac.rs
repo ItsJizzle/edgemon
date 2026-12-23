@@ -284,6 +284,7 @@ impl Sensors for Mac {
             fans: chip.map(|c| c.fans).unwrap_or_default(),
             uptime_secs: System::uptime().ok(),
             processes: self.processes.clone(),
+            apps: Vec::new(),
         }
     }
 }

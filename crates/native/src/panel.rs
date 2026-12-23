@@ -68,6 +68,8 @@ pub struct Scene<'a> {
     pub screens: &'a [String],
     /// Whether other windows can be kept out from under the strip.
     pub can_reserve: bool,
+    /// The strip can hide from windows that cover it.
+    pub can_auto_hide: bool,
     /// That is switched on, but the system has not allowed it yet (macOS).
     pub needs_access: bool,
     /// EdgeMon starts when you log in.
@@ -277,6 +279,7 @@ pub fn card_label(card: Card) -> &'static str {
         Card::Fans => "Fans",
         Card::Uptime => "Uptime",
         Card::Processes => "Top processes",
+        Card::Apps => "App switcher",
     }
 }
 
@@ -458,6 +461,10 @@ fn position_page<'a>(scene: &Scene) -> Vec<Element<'a, Action>> {
         section(look, "Edge of the screen", container(screen).center_x(Length::Fill).into()),
         section(look, "Window", docked),
         section(look, "Size", choose(look, sizes.collect())),
+        plate(
+            look,
+            switch(look, "Centre the cards", config.centre, Action::Command(Command::Centre)),
+        ),
     ];
 
     if scene.screens.len() > 1 {
@@ -482,12 +489,17 @@ fn position_page<'a>(scene: &Scene) -> Vec<Element<'a, Action>> {
             "Keep windows out from under"
         };
         let toggle = Action::Command(Command::ToggleReserve);
-        let mut block = column![switch(look, label, config.reserve, toggle)].spacing(6);
+        let mut block = column![].spacing(6);
+        if scene.can_auto_hide {
+            let hide = Action::Command(Command::AutoHide);
+            block = block.push(switch(look, "Auto-hide when covered", config.auto_hide, hide));
+            if config.auto_hide {
+                block = block.push(hint(look, "Touch that edge of the screen to bring it back."));
+            }
+        }
+        block = block.push(switch(look, label, config.reserve, toggle));
         if scene.needs_access {
-            block = block.push(hint(
-                look,
-                "Not allowed yet: switch EdgeMon on in System Settings > Privacy & Security > Accessibility.",
-            ));
+            block = block.push(hint(look, access_hint()));
         }
         page.push(section(look, "Other windows", plate(look, block.into())));
     }
@@ -505,6 +517,16 @@ fn position_page<'a>(scene: &Scene) -> Vec<Element<'a, Action>> {
     }
     page.push(hide.into());
     page
+}
+
+/// What to do when macOS has not allowed EdgeMon to move windows.
+fn access_hint() -> &'static str {
+    #[cfg(target_os = "macos")]
+    if crate::room::per_app() {
+        return "Not allowed yet. In System Settings > Privacy & Security > System & App \
+                Protection Override, add EdgeMon and choose Override System Protections.";
+    }
+    "Not allowed yet: switch EdgeMon on in System Settings > Privacy & Security > Accessibility."
 }
 
 /// Every Mode saved in CoolerControl, the one that is on ringed.
@@ -639,6 +661,7 @@ mod tests {
             offered: &Card::ALL,
             screens,
             can_reserve: true,
+            can_auto_hide: true,
             needs_access: config.reserve,
             startup: true,
             shortcut: Shortcut {

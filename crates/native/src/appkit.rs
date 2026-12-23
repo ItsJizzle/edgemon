@@ -11,6 +11,7 @@ use edgemon_core::Edge;
 use objc2::rc::Retained;
 use objc2::MainThreadMarker;
 use objc2_app_kit::{
+    NSEvent,
     NSAnimatablePropertyContainer, NSAnimationContext, NSApplication,
     NSApplicationActivationPolicy, NSColor, NSColorSampler, NSColorSpace, NSScreen, NSView,
     NSWindow, NSWindowAnimationBehavior, NSWindowCollectionBehavior,
@@ -108,6 +109,20 @@ fn round(window: &NSWindow) {
     window.setOpaque(false);
     window.setBackgroundColor(Some(&NSColor::clearColor()));
     window.invalidateShadow();
+}
+
+/// Whether we are the app in use: a click in another app ends that.
+pub fn in_front() -> bool {
+    MainThreadMarker::new().is_some_and(|mtm| NSApplication::sharedApplication(mtm).isActive())
+}
+
+/// Where the pointer is, counted down from the top of the first screen as
+/// windows are, and whether a button is held. Needs no permission.
+pub fn pointer() -> Option<((f64, f64), bool)> {
+    let mtm = MainThreadMarker::new()?;
+    let height = NSScreen::screens(mtm).to_vec().first()?.frame().size.height;
+    let at = NSEvent::mouseLocation();
+    Some(((at.x, height - at.y), NSEvent::pressedMouseButtons() != 0))
 }
 
 /// Where the window is, as `[x, y, width, height]`.

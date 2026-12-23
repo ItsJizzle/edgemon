@@ -56,12 +56,14 @@ Options (with EdgeMon already running, these control it):
   --screen        next monitor
   --dial NAME     next reading on a dial: cpu, gpu, ram, vram or disk
   --card NAME     show or hide a card: clock, media, cpu, gpu, ram, vram,
-                  disk, network, fans, uptime or processes
+                  disk, network, fans, uptime, processes or apps (Mac)
   --graph NAME    a card as a line graph, or back: cpu, gpu, ram, vram, disk,
                   network or fans
   --theme         next theme
   --pick WHICH    wallpaper theme: pick its main or second colour
   --details       extra readings under the dials, on/off
+  --auto-hide     Mac: hide while a window covers the strip, on/off
+  --centre        cards in the middle of the strip, on/off
   --clock         the clock in 24 or 12 hours (or click it)
   --boost         fan boost on/off (needs CoolerControl set up)
   --fan-auto      boost by itself when hot, on/off

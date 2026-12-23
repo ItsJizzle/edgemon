@@ -360,6 +360,7 @@ impl Sensors for Linux {
                 .and_then(|t| t.split_whitespace().next()?.parse::<f64>().ok())
                 .map(|seconds| seconds as u64),
             processes: self.processes.clone(),
+            apps: Vec::new(),
         }
     }
 }
